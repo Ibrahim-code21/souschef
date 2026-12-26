@@ -1,0 +1,20 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.tmp
+
+# Runtime / raw large dump
+data/comments.json
+recipes_images.json

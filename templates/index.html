@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SousChef — The Working Cookbook</title>
+  <link rel="icon" type="image/svg+xml" href="/static/img/favicon.svg" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <!-- Skip Link (First Focusable Element) -->
+  <a href="#mainContent" class="skip-link">Skip to main content</a>
+
+  <!-- Sticky Top Bar -->
+  <header class="navbar" id="topNavbar">
+    <div class="nav-inner">
+      <div class="nav-left">
+        <button
+          type="button"
+          class="btn btn-icon mobile-only"
+          id="mobileCuisinesBtn"
+          aria-label="Open cuisines menu"
+          aria-expanded="false"
+          aria-controls="cuisineSidebar"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-icon desktop-only"
+          id="sidebarCollapseBtn"
+          aria-label="Collapse cuisine sidebar"
+          aria-expanded="true"
+          aria-controls="cuisineSidebar"
+          title="Toggle sidebar"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+        </button>
+
+        <a href="?" class="brand" onclick="resetToHome(event)" aria-label="SousChef — Home">
+          <svg class="brand-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"/>
+            <line x1="6" y1="17" x2="18" y2="17"/>
+          </svg>
+          <span class="brand-title" aria-hidden="true">
+            <span class="brand-slice brand-slice-1">Sous</span><span class="brand-slice brand-slice-2">Chef</span>
+          </span>
+        </a>
+      </div>
+
+      <!-- Search with Live Suggestions -->
+      <div class="search-wrap" role="search" aria-label="Search recipes and cuisines">
+        <label for="searchInput" class="sr-only">Search recipes or cuisines (press slash to focus)</label>
+        <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input
+          type="text"
+          id="searchInput"
+          placeholder="Search dishes, ingredients, or cuisines... (/)"
+          autocomplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-controls="searchSuggestions"
+          aria-activedescendant=""
+        />
+        <button type="button" id="clearSearchBtn" class="clear-btn hidden" title="Clear search" aria-label="Clear search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+        <ul id="searchSuggestions" class="search-suggestions hidden" role="listbox" aria-label="Search suggestions"></ul>
+      </div>
+
+      <nav class="nav-actions" aria-label="Primary actions">
+        <!-- Accessibility Settings Button -->
+        <button
+          type="button"
+          class="btn btn-icon"
+          id="a11yMenuBtn"
+          onclick="openA11yModal(this)"
+          title="Accessibility settings"
+          aria-label="Accessibility settings"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="4.5" r="2"/><path d="M5 9.5h14"/><path d="M12 9.5v6"/><path d="M8.5 21l3.5-5.5 3.5 5.5"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-icon"
+          id="themeToggleBtn"
+          onclick="toggleTheme()"
+          title="Toggle dark or light theme"
+          aria-label="Toggle dark or light theme"
+          aria-pressed="true"
+        ></button>
+
+        <button type="button" class="btn btn-ghost" id="navSavedBtn" onclick="openSavedModal(this)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span class="nav-label">Saved</span>
+          <span id="savedCountBadge" class="badge-pill">0</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost" id="navHistoryBtn" onclick="openHistoryModal(this)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+          </svg>
+          <span class="nav-label">History</span>
+          <span id="historyCountBadge" class="badge-pill">0</span>
+        </button>
+
+        <button type="button" class="btn btn-primary btn-mascot" id="navAIChefBtn" onclick="openAIChefModal('chat', this)">
+          <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
+          <span>SousChef AI</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- App Shell: Left Cuisine Sidebar + Main Content -->
+  <div class="app-shell">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden" onclick="closeMobileSidebar()"></div>
+
+    <nav id="cuisineSidebar" class="cuisine-sidebar" aria-label="Cuisines">
+      <div class="sidebar-header">
+        <span class="sidebar-heading">Cuisines</span>
+        <button
+          type="button"
+          class="btn btn-icon mobile-only"
+          id="closeSidebarBtn"
+          onclick="closeMobileSidebar()"
+          aria-label="Close cuisines menu"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <ul id="cuisineList" class="cuisine-list" aria-label="Filter recipes by cuisine"></ul>
+    </nav>
+
+    <div class="main-column">
+      <main id="mainContent" class="main-content" tabindex="-1">
+        <!-- Home Discovery View -->
+        <div id="homeView">
+          <!-- Hero Banner -->
+          <section id="heroSection" class="hero-banner" aria-labelledby="heroTitle">
+            <div class="hero-skeleton skeleton" id="heroSkeleton" aria-hidden="true"></div>
+            <div id="heroContentWrap" class="hero-content-wrap hidden"></div>
+          </section>
+
+          <!-- Optional Cold-Start Onboarding -->
+          <section id="onboardingBanner" class="onboarding-banner hidden" aria-labelledby="onboardingHeading">
+            <div class="onboarding-top">
+              <div>
+                <h2 id="onboardingHeading">Pick 3 cuisines you love</h2>
+                <p class="section-sub">Personalize your SousChef recommendations right away — or skip anytime.</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="dismissOnboarding()">Skip</button>
+            </div>
+            <div id="onboardingChips" class="onboarding-chips" role="group" aria-label="Choose up to 3 favorite cuisines"></div>
+            <div class="onboarding-actions">
+              <span id="onboardingCountLabel" class="section-sub">0 of 3 selected</span>
+              <button type="button" class="btn btn-primary" id="saveOnboardingBtn" onclick="applyOnboardingPicks()" disabled>
+                Personalize My Feed
+              </button>
+            </div>
+          </section>
+
+          <!-- Netflix-Style Discovery Rows -->
+          <div id="discoveryRows" class="discovery-rows" aria-busy="true">
+            <p class="sr-only" id="loadingRowsAnnouncement">Loading recommendations</p>
+            <div class="skeleton-row" aria-hidden="true">
+              <div class="skeleton skeleton-heading"></div>
+              <div class="skeleton-cards">
+                <div class="skeleton skeleton-card"></div>
+                <div class="skeleton skeleton-card"></div>
+                <div class="skeleton skeleton-card"></div>
+                <div class="skeleton skeleton-card"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Browse All / Filtered Grid -->
+          <section id="browseSection" class="browse-section" aria-labelledby="browseHeading">
+            <div class="browse-header">
+              <div>
+                <h2 id="browseHeading">Browse All Recipes</h2>
+                <p id="recipeResultsStatus" class="section-sub hidden"></p>
+              </div>
+
+              <div class="browse-controls-wrap">
+                <div class="mobile-filters-bar">
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm mobile-filters-toggle"
+                    id="mobileFiltersToggle"
+                    aria-expanded="false"
+                    aria-controls="browseFiltersPanel"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+                    </svg>
+                    <span>Filters</span>
+                    <span class="badge-pill hidden" id="activeFiltersCount">0</span>
+                  </button>
+                </div>
+
+                <div class="simple-controls" id="browseFiltersPanel">
+                  <div class="chip-row" id="skillChips" role="group" aria-label="Filter by skill level">
+                    <button type="button" class="chip active" data-skill="All" aria-pressed="true">All Levels</button>
+                    <button type="button" class="chip" data-skill="Absolute Beginner" aria-pressed="false">Beginner</button>
+                    <button type="button" class="chip" data-skill="Easy" aria-pressed="false">Easy</button>
+                    <button type="button" class="chip" data-skill="Intermediate" aria-pressed="false">Intermediate</button>
+                  </div>
+
+                  <div class="simple-selects">
+                    <label for="timeSelect" class="sr-only">Filter by maximum cooking time</label>
+                    <select id="timeSelect" class="select-input">
+                      <option value="0">Any Duration</option>
+                      <option value="25">Under 25 min</option>
+                      <option value="45">Under 45 min</option>
+                    </select>
+
+                    <label for="sortSelect" class="sr-only">Sort recipes</label>
+                    <select id="sortSelect" class="select-input">
+                      <option value="popular">Popular</option>
+                      <option value="easiest">Easiest First</option>
+                      <option value="quickest">Quickest</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="activeFiltersBar" class="active-filters-bar hidden" aria-label="Active filters"></div>
+              </div>
+            </div>
+
+            <div class="recipe-grid" id="recipeGrid"></div>
+
+            <div class="load-more-wrap">
+              <button type="button" id="loadMoreBtn" class="btn btn-outline hidden" onclick="loadMoreRecipes()">
+                Load More Recipes
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Dedicated Full-Screen Suggested Dishes View (AI Media Scanner) -->
+        <section id="suggestedDishesView" class="hidden" aria-labelledby="suggestedHeading">
+          <div class="section-header" style="margin-bottom: 24px;">
+            <div>
+              <button type="button" class="btn btn-outline btn-sm" onclick="closeSuggestedDishesView()" style="margin-bottom: 12px;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+                </svg>
+                Back to All Recipes
+              </button>
+              <h1 id="suggestedHeading">Dishes You Can Make</h1>
+              <p class="section-sub" id="suggestedDishesSummary"></p>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-mascot" onclick="openAIChefModal('chat', this)">
+                <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
+                Ask SousChef AI
+              </button>
+              <button type="button" class="btn btn-outline" onclick="openAIChefModal('media', this)">Edit Ingredients</button>
+            </div>
+          </div>
+
+          <div class="chip-row" id="possibleCuisinesRow" style="margin-bottom: 22px;"></div>
+          <div class="recipe-grid" id="customDishList"></div>
+        </section>
+      </main>
+
+      <!-- Footer -->
+      <footer class="site-footer">
+        <div class="footer-inner">
+          <p class="footer-brand">SousChef — Guided Culinary Studio</p>
+          <div class="footer-links">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="openA11yModal(this)">Accessibility</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="handleResetRecommendations()">Reset Recommendations</button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Recipe Detail & Guided Timer Modal -->
+  <div id="recipeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recipeModalTitle" aria-hidden="true">
+    <div class="modal-backdrop" onclick="closeRecipeModal()"></div>
+    <div class="modal-dialog modal-lg">
+      <button type="button" class="modal-close" onclick="closeRecipeModal()" title="Close recipe" aria-label="Close recipe">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+      <div id="recipeModalBody"></div>
+    </div>
+  </div>
+
+  <!-- SousChef AI Modal -->
+  <div id="aiChefModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle" aria-hidden="true">
+    <div class="modal-backdrop" onclick="closeAIChefModal()"></div>
+    <div class="modal-dialog modal-md">
+      <button type="button" class="modal-close" onclick="closeAIChefModal()" title="Close SousChef AI" aria-label="Close SousChef AI">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+      <div class="modal-header-pad">
+        <div class="ai-modal-brand">
+          <img src="/static/img/souschef-mascot.jpg" alt="SousChef AI Mascot" class="mascot-avatar-modal" />
+          <div>
+            <h2 id="aiModalTitle">SousChef AI</h2>
+            <p class="section-sub" style="margin-top: 2px;">Mishap rescue, ingredient swaps, step breakdowns &amp; pantry recipes</p>
+          </div>
+        </div>
+        <div class="ai-tabs" role="tablist" aria-label="SousChef AI modes">
+          <button type="button" role="tab" aria-selected="true" class="chip active" id="aiTabChatBtn" onclick="switchAIChefTab('chat')">Ask SousChef AI</button>
+          <button type="button" role="tab" aria-selected="false" class="chip" id="aiTabMediaBtn" onclick="switchAIChefTab('media')">Scan Photo / Video</button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Chat -->
+      <div id="aiTabChat">
+        <div style="padding: 0 26px 12px;">
+          <div class="quick-prompts">
+            <button type="button" class="chip" onclick="sendQuickPrompt('My dish is too salty!')">Too salty</button>
+            <button type="button" class="chip" onclick="sendQuickPrompt('My sauce is lumpy')">Lumpy sauce</button>
+            <button type="button" class="chip" onclick="sendQuickPrompt('I don\'t have buttermilk')">No buttermilk</button>
+            <button type="button" class="chip" onclick="sendQuickPrompt('Simplify: deglaze the pan and simmer until reduced')">Simplify step</button>
+            <button type="button" class="chip" onclick="sendQuickPrompt('chicken, garlic, pasta')">Chicken &amp; pasta</button>
+          </div>
+        </div>
+        <div class="chat-box" id="aiChatBox" aria-live="polite" aria-relevant="additions">
+          <div class="chat-bot-row">
+            <img src="/static/img/souschef-mascot.jpg" alt="" class="chat-bot-avatar" aria-hidden="true" />
+            <div class="chat-msg bot">
+              Hi! I'm <strong>SousChef AI</strong>. Ask me how to fix a cooking mishap, swap a missing ingredient, simplify a confusing step, or find recipes with what you have.
+            </div>
+          </div>
+        </div>
+        <form class="chat-input-row" onsubmit="handleAIChefSubmit(event)">
+          <label for="aiChefInput" class="sr-only">Ask SousChef AI a cooking question</label>
+          <input
+            type="text"
+            id="aiChefInput"
+            placeholder="e.g. 'too sour', 'no heavy cream', 'simplify step...', or 'eggs, spinach'"
+            required
+          />
+          <button type="submit" class="btn btn-primary">Ask</button>
+        </form>
+      </div>
+
+      <!-- Tab 2: Photo / Video Ingredient Scanner -->
+      <div id="aiTabMedia" class="hidden" style="padding: 8px 26px 26px;">
+        <p class="section-sub" style="margin-bottom: 14px;">
+          Upload a photo or short video of your ingredients. You can edit the detected list before generating your dish.
+        </p>
+
+        <label class="media-dropzone" for="mediaFileInput">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+          </svg>
+          <span id="mediaDropLabel">Click to choose an image or video</span>
+          <input type="file" id="mediaFileInput" accept="image/*,video/*" class="sr-only" onchange="handleMediaUpload(event)" />
+        </label>
+
+        <div id="mediaAnalysisResult" class="hidden" style="margin-top: 18px;">
+          <div class="section-sub" id="mediaAnalysisNote" style="margin-bottom: 10px;"></div>
+          <div class="editable-ing-box">
+            <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px;">
+              Detected Ingredients &amp; Portions (edit or remove if needed)
+            </div>
+            <div class="editable-ing-rows" id="detectedIngChips"></div>
+            <form class="add-ing-row" onsubmit="addDetectedIngredient(event)">
+              <label for="newDetectedPortionInput" class="sr-only">Portion</label>
+              <input type="text" id="newDetectedPortionInput" placeholder="Portion (e.g. 200g, 1 tbsp)" style="max-width: 155px;" />
+              <label for="newDetectedIngInput" class="sr-only">Ingredient name</label>
+              <input type="text" id="newDetectedIngInput" placeholder="Ingredient (e.g. beef steak)..." />
+              <button type="submit" class="btn btn-outline btn-sm">Add</button>
+            </form>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 14px;" onclick="generateCustomDishFromMedia()">
+            Suggest Possible Dishes
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved Dishes Modal -->
+  <div id="savedModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="savedModalTitle" aria-hidden="true">
+    <div class="modal-backdrop" onclick="closeSavedModal()"></div>
+    <div class="modal-dialog modal-md">
+      <button type="button" class="modal-close" onclick="closeSavedModal()" title="Close saved dishes" aria-label="Close saved dishes">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+      <div class="modal-header-pad">
+        <div class="history-header-row">
+          <div>
+            <h2 id="savedModalTitle">Saved Dishes</h2>
+            <p class="section-sub">Recipes and AI custom dishes you saved for later.</p>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button type="button" class="btn btn-outline btn-sm btn-mascot" onclick="openAIChefModal('chat', this)">
+              <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
+              SousChef AI
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="clearSavedDishes()">Clear</button>
+          </div>
+        </div>
+      </div>
+      <div class="history-list" id="savedList"></div>
+    </div>
+  </div>
+
+  <!-- Cooking History Modal -->
+  <div id="historyModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle" aria-hidden="true">
+    <div class="modal-backdrop" onclick="closeHistoryModal()"></div>
+    <div class="modal-dialog modal-md">
+      <button type="button" class="modal-close" onclick="closeHistoryModal()" title="Close cooking history" aria-label="Close cooking history">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+      <div class="modal-header-pad">
+        <div class="history-header-row">
+          <div>
+            <h2 id="historyModalTitle">Cooking History</h2>
+            <p class="section-sub">Completed dishes personalize your recommendations.</p>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button type="button" class="btn btn-outline btn-sm btn-mascot" onclick="openAIChefModal('chat', this)">
+              <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
+              SousChef AI
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="clearCookingHistory()">Clear</button>
+          </div>
+        </div>
+      </div>
+      <div class="history-list" id="historyList"></div>
+    </div>
+  </div>
+
+  <!-- Accessibility & Personalization Modal -->
+  <div id="a11yModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="a11yModalTitle" aria-hidden="true">
+    <div class="modal-backdrop" onclick="closeA11yModal()"></div>
+    <div class="modal-dialog modal-md">
+      <button type="button" class="modal-close" onclick="closeA11yModal()" title="Close accessibility settings" aria-label="Close accessibility settings">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+      <div class="modal-header-pad">
+        <h2 id="a11yModalTitle">Accessibility &amp; Preferences</h2>
+        <p class="section-sub">Customize readability, contrast, motion, and recommendations.</p>
+      </div>
+      <div class="a11y-panel-body">
+        <div class="a11y-setting-row">
+          <div>
+            <strong>Text Size</strong>
+            <p class="section-sub">Scale interface and recipe text</p>
+          </div>
+          <div class="chip-row" role="group" aria-label="Text size">
+            <button type="button" class="chip" data-text-size="normal" onclick="setA11yTextSize('normal')">A</button>
+            <button type="button" class="chip" data-text-size="large" onclick="setA11yTextSize('large')">A+</button>
+            <button type="button" class="chip" data-text-size="xlarge" onclick="setA11yTextSize('xlarge')">A++</button>
+          </div>
+        </div>
+
+        <div class="a11y-setting-row">
+          <div>
+            <strong>High Contrast Mode</strong>
+            <p class="section-sub">Sharper borders and maximum text contrast</p>
+          </div>
+          <button type="button" class="btn btn-outline" id="a11yContrastToggle" aria-pressed="false" onclick="toggleA11ySetting('highContrast')">
+            Off
+          </button>
+        </div>
+
+        <div class="a11y-setting-row">
+          <div>
+            <strong>Reduce Motion</strong>
+            <p class="section-sub">Disable card zoom and smooth slide transitions</p>
+          </div>
+          <button type="button" class="btn btn-outline" id="a11yMotionToggle" aria-pressed="false" onclick="toggleA11ySetting('reduceMotion')">
+            Off
+          </button>
+        </div>
+
+        <div class="a11y-setting-row">
+          <div>
+            <strong>Dyslexia-Friendly Spacing</strong>
+            <p class="section-sub">Wider letter spacing and high-legibility sans font</p>
+          </div>
+          <button type="button" class="btn btn-outline" id="a11yDyslexiaToggle" aria-pressed="false" onclick="toggleA11ySetting('dyslexiaFont')">
+            Off
+          </button>
+        </div>
+
+        <div class="a11y-setting-row">
+          <div>
+            <strong>Reset Recommendations</strong>
+            <p class="section-sub">Clear your likes, views, and cuisine preferences</p>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="handleResetRecommendations()">
+            Reset my recommendations
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Jargon Tooltip -->
+  <div id="jargonTooltip" class="jargon-tooltip hidden" role="tooltip"></div>
+
+  <!-- Screen Reader Live Announcer & Toast Container -->
+  <div id="srAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Floating SousChef AI Button -->
+  <button type="button" class="floating-ai-btn" onclick="openAIChefModal('chat', this)" title="Ask SousChef AI" aria-label="Ask SousChef AI">
+    <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
+    <span>SousChef AI</span>
+  </button>
+
+  <script src="/static/js/recommender.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
