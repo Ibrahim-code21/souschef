@@ -99,8 +99,8 @@ Built around WCAG 2.2 AA practices:
 ### 1. Clone and create a virtual environment
 
 ```powershell
-git clone https://github.com/Ibrahim-code21/souschef-cookbook.git
-cd souschef-cookbook
+git clone https://github.com/Ibrahim-code21/souschef.git
+cd souschef
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
