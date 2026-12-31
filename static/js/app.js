@@ -23,6 +23,7 @@ const CUISINE_FLAG_CODE = {
   Greek: "gr",
   Moroccan: "ma",
   Persian: "ir",
+  Pakistani: "pk",
 };
 
 const CUISINE_EMOJI = {
@@ -92,7 +93,10 @@ const JARGON_GLOSSARY = {
 let state = {
   cuisine: "All",
   skill: "All",
+  dietary: "All",
   max_time: 0,
+  max_calories: 0,
+  min_protein: 0,
   sort: "popular",
   q: "",
   page: 1,
@@ -106,11 +110,34 @@ let minorCuisineSet = new Set();
 let heroRecipes = [];
 let heroIndex = 0;
 let activeRecipe = null;
+let activeOriginalDish = null;
+let activeRemixMeta = null;
+let activeScale = 1;
+let activeUnitSystem = "us";
+let activeRemixToken = 0;
 let cookingSession = null;
 let overallTimerInterval = null;
 let stepTimerInterval = null;
 let modalStack = [];
 let selectedOnboardingCuisines = [];
+let userCollections = [];
+let activeCollectionFilter = "all";
+let serverSavedMap = {};
+let aiChatHistory = [];
+let selectedFridgeIngredients = new Set(["chicken", "onion", "tomato", "garlic"]);
+let latestMealPlan = null;
+let shoppingListItems = [];
+
+function getCurrentUserId() {
+  return typeof SousChefRecommender !== "undefined" ? SousChefRecommender.getUserId() : "local_user";
+}
+
+function apiHeaders(extra = {}) {
+  return {
+    "X-User-Id": getCurrentUserId(),
+    ...extra,
+  };
+}
 
 const PLACEHOLDER_SVG =
   "data:image/svg+xml;charset=UTF-8," +
@@ -180,8 +207,15 @@ function showToast(message, options = {}) {
 
 // ---------------- Theme & Accessibility Settings ----------------
 function initTheme() {
-  const saved = localStorage.getItem(THEME_KEY) || "light";
-  applyTheme(saved);
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === "light" || saved === "dark") {
+    applyTheme(saved);
+    return;
+  }
+  const sysLight =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: light)").matches;
+  applyTheme(sysLight ? "light" : "dark");
 }
 
 function applyTheme(theme) {
@@ -325,6 +359,9 @@ document.addEventListener("keydown", (e) => {
       else if (top.id === "savedModal") closeSavedModal();
       else if (top.id === "historyModal") closeHistoryModal();
       else if (top.id === "a11yModal") closeA11yModal();
+      else if (top.id === "fridgeModal") closeFridgeModal();
+      else if (top.id === "mealPlanModal") closeMealPlanModal();
+      else if (top.id === "shoppingModal") closeShoppingModal();
       return;
     }
     const sidebar = document.getElementById("cuisineSidebar");
@@ -379,7 +416,20 @@ function saveHistory(items) {
 
 function updateHistoryBadges() {
   const badge = document.getElementById("historyCountBadge");
-  if (badge) badge.textContent = getHistory().length;
+  if (badge) {
+    const count = getHistory().length;
+    badge.textContent = count;
+    badge.classList.toggle("badge-muted", count === 0);
+  }
+}
+
+function updateShoppingBadge() {
+  const badge = document.getElementById("shoppingCountBadge");
+  if (badge) {
+    const count = shoppingListItems.filter((i) => !i.checked).length;
+    badge.textContent = count;
+    badge.classList.toggle("badge-muted", count === 0);
+  }
 }
 
 function clearCookingHistory() {
@@ -410,7 +460,11 @@ function saveDishesList(items) {
 
 function updateSavedBadge() {
   const badge = document.getElementById("savedCountBadge");
-  if (badge) badge.textContent = getSavedDishes().length;
+  if (badge) {
+    const count = getSavedDishes().length;
+    badge.textContent = count;
+    badge.classList.toggle("badge-muted", count === 0);
+  }
 }
 
 function isDishSaved(dish) {
@@ -424,17 +478,28 @@ function toggleSaveDish(dish, btnEl) {
   const exists = saved.some((d) => getDishSaveKey(d) === key);
   if (exists) {
     saved = saved.filter((d) => getDishSaveKey(d) !== key);
+    delete serverSavedMap[key];
+    fetch(`/api/saved?key=${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      headers: apiHeaders(),
+    }).catch(() => {});
   } else {
     saved.unshift(dish);
     if (dish.id !== undefined && dish.id >= 0) {
       SousChefRecommender.recordInteraction(SousChefRecommender.getUserId(), dish.id, "save");
     }
+    const defaultColId = userCollections[0] ? userCollections[0].id : null;
+    serverSavedMap[key] = defaultColId;
+    fetch("/api/saved", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ recipe_key: key, dish, collection_id: defaultColId }),
+    }).catch(() => {});
   }
   saveDishesList(saved);
   const nowSaved = !exists;
 
   const btn = btnEl;
-  const saveKey = getDishSaveKey(dish);
   syncCardSaveButtons(dish, nowSaved, btn);
 
   if (!document.getElementById("savedModal").classList.contains("hidden")) {
@@ -486,12 +551,15 @@ function syncCardSaveButtons(dish, nowSaved, clickedBtn = null) {
 
 function clearSavedDishes() {
   localStorage.removeItem(SAVED_KEY);
+  serverSavedMap = {};
+  fetch("/api/saved", { method: "DELETE", headers: apiHeaders() }).catch(() => {});
   updateSavedBadge();
   renderSavedList();
   showToast("Saved dishes cleared");
 }
 
 function openSavedModal(triggerEl) {
+  loadCollectionsAndSavedFromServer().finally(() => renderSavedList());
   renderSavedList();
   openModal("savedModal", triggerEl);
 }
@@ -500,40 +568,144 @@ function closeSavedModal() {
   closeModal("savedModal");
 }
 
+async function loadCollectionsAndSavedFromServer() {
+  try {
+    const [colRes, savedRes] = await Promise.all([
+      fetch("/api/collections", { headers: apiHeaders() }),
+      fetch("/api/saved", { headers: apiHeaders() }),
+    ]);
+    if (colRes.ok) {
+      const colData = await colRes.json();
+      userCollections = colData.collections || [];
+    }
+    if (savedRes.ok) {
+      const savedData = await savedRes.json();
+      (savedData.items || []).forEach((it) => {
+        serverSavedMap[it.recipe_key] = it.collection_id;
+      });
+    }
+  } catch {
+    // Graceful offline fallback
+  }
+}
+
+async function createUserCollection(e) {
+  e.preventDefault();
+  const input = document.getElementById("newCollectionInput");
+  const name = (input?.value || "").trim();
+  if (!name) return;
+  try {
+    const res = await fetch("/api/collections", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ name }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.collection && !userCollections.some((c) => c.id === data.collection.id)) {
+        userCollections.push(data.collection);
+      }
+      if (input) input.value = "";
+      renderSavedList();
+      showToast(`Collection "${name}" created`, { title: "Collection Added" });
+    }
+  } catch {
+    showToast("Could not create collection");
+  }
+}
+
+async function moveSavedDishToCollection(recipeKey, collectionId) {
+  const cid = collectionId ? String(collectionId).trim() : null;
+  serverSavedMap[recipeKey] = cid;
+  try {
+    await fetch("/api/saved", {
+      method: "PATCH",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ recipe_key: recipeKey, collection_id: cid }),
+    });
+    renderSavedList();
+    showToast("Updated cookbook folder", { title: "Folder Updated" });
+  } catch {
+    showToast("Could not move saved dish");
+  }
+}
+
 function renderSavedList() {
-  const list = document.getElementById("savedList");
+  const collectionsBar = document.getElementById("collectionsBar");
   const saved = getSavedDishes();
-  if (!saved.length) {
-    list.innerHTML = `<p class="section-sub" style="padding: 18px 0;">No saved dishes yet. Click the bookmark icon on any recipe to save it for later.</p>`;
+  if (collectionsBar) {
+    const chips = [
+      `<button type="button" class="chip ${activeCollectionFilter === "all" ? "active" : ""}" onclick="activeCollectionFilter='all'; renderSavedList();">All Saved (${saved.length})</button>`,
+      ...userCollections.map((c) => {
+        const count = saved.filter((d) => serverSavedMap[getDishSaveKey(d)] === c.id).length;
+        return `<button type="button" class="chip ${String(activeCollectionFilter) === String(c.id) ? "active" : ""}" onclick="activeCollectionFilter='${c.id}'; renderSavedList();">${escapeHtml(c.name)} (${count})</button>`;
+      }),
+    ].join("");
+    collectionsBar.innerHTML = `
+      <div class="chip-row">${chips}</div>
+      <form class="collection-create-row" onsubmit="createUserCollection(event)">
+        <label for="newCollectionInput" class="sr-only">New collection name</label>
+        <input type="text" id="newCollectionInput" maxlength="40" placeholder="New folder (e.g. Sunday Feasts)..." />
+        <button type="submit" class="btn btn-outline btn-sm">Add Folder</button>
+      </form>
+    `;
+  }
+
+  const list = document.getElementById("savedList");
+  const filtered =
+    activeCollectionFilter === "all"
+      ? saved
+      : saved.filter((d) => String(serverSavedMap[getDishSaveKey(d)]) === String(activeCollectionFilter));
+
+  if (!filtered.length) {
+    list.innerHTML = `<p class="section-sub" style="padding: 18px 0;">${
+      saved.length
+        ? "No dishes in this folder yet. Move any saved dish using its folder selector."
+        : "No saved dishes yet. Click the bookmark icon on any recipe to save it for later."
+    }</p>`;
     return;
   }
   list.innerHTML = "";
-  saved.forEach((d, idx) => {
+  filtered.forEach((d) => {
     const cuisine = (d.cuisines && d.cuisines[0]) || "Global";
+    const rKey = getDishSaveKey(d);
+    const currentColId = serverSavedMap[rKey] || "";
     const row = document.createElement("div");
     row.className = "history-item";
     row.tabIndex = 0;
     row.setAttribute("role", "button");
     row.onclick = () => {
       closeSavedModal();
-      openDishObject(saved[idx]);
+      openDishObject(d);
     };
     row.onkeydown = (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         closeSavedModal();
-        openDishObject(saved[idx]);
+        openDishObject(d);
       }
     };
+    const folderOptions = userCollections.length
+      ? `<select class="collection-move-select" aria-label="Move ${escapeHtml(d.title)} to folder" onclick="event.stopPropagation()" onchange="event.stopPropagation(); moveSavedDishToCollection('${escapeHtml(rKey)}', this.value)">
+           <option value="">No Folder</option>
+           ${userCollections
+             .map(
+               (c) =>
+                 `<option value="${c.id}" ${String(currentColId) === String(c.id) ? "selected" : ""}>${escapeHtml(c.name)}</option>`
+             )
+             .join("")}
+         </select>`
+      : "";
     row.innerHTML = `
       <img src="${d.image_url}" alt="${escapeHtml(d.title)}, ${escapeHtml(cuisine)} dish" />
-      <div style="flex: 1;">
+      <div style="flex: 1; min-width: 0;">
         <div style="font-weight: 700;">${escapeHtml(d.title)}</div>
         <div style="font-size: 0.82rem; color: var(--text-muted);">
           ${escapeHtml(cuisine)} • ${d.cooking_time} min ${d.is_custom ? "• SousChef AI Custom" : ""}
         </div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); toggleSaveDish(getSavedDishes()[${idx}], null); renderSavedList();">Remove</button>
+      ${folderOptions}
+      <button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); toggleSaveDish(getSavedDishes().find(x => getDishSaveKey(x)==='${escapeHtml(rKey)}'), null); renderSavedList();">Remove</button>
     `;
     list.appendChild(row);
   });
@@ -554,6 +726,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   updateHistoryBadges();
   updateSavedBadge();
+  updateShoppingBadge();
   bindNavbarAndFilters();
   readUrlState();
 
@@ -574,6 +747,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderOnboardingIfNeeded();
     refreshDiscoveryExperience({ reason: "initial" });
     loadRecipes(true, { reason: "initial" });
+    loadCollectionsAndSavedFromServer();
+    loadShoppingList(false);
   } catch (err) {
     console.error("Failed to initialize SousChef catalog:", err);
   }
@@ -770,11 +945,43 @@ function bindNavbarAndFilters() {
     });
   });
 
+  document.querySelectorAll("#dietaryChips .chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#dietaryChips .chip").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-pressed", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-pressed", "true");
+      state.dietary = btn.dataset.dietary;
+      renderActiveFiltersBar();
+      loadRecipes(true);
+    });
+  });
+
   document.getElementById("timeSelect").addEventListener("change", (e) => {
     state.max_time = parseInt(e.target.value, 10) || 0;
     renderActiveFiltersBar();
     loadRecipes(true);
   });
+
+  const maxCalSelect = document.getElementById("maxCalSelect");
+  if (maxCalSelect) {
+    maxCalSelect.addEventListener("change", (e) => {
+      state.max_calories = parseInt(e.target.value, 10) || 0;
+      renderActiveFiltersBar();
+      loadRecipes(true);
+    });
+  }
+
+  const minProteinSelect = document.getElementById("minProteinSelect");
+  if (minProteinSelect) {
+    minProteinSelect.addEventListener("change", (e) => {
+      state.min_protein = parseInt(e.target.value, 10) || 0;
+      renderActiveFiltersBar();
+      loadRecipes(true);
+    });
+  }
 
   document.getElementById("sortSelect").addEventListener("change", (e) => {
     state.sort = e.target.value;
@@ -813,11 +1020,20 @@ function renderActiveFiltersBar() {
   if (state.skill && state.skill !== "All") {
     chips.push({ key: "skill", label: `Level: ${state.skill}` });
   }
+  if (state.dietary && state.dietary !== "All") {
+    chips.push({ key: "dietary", label: `Diet: ${state.dietary}` });
+  }
   if (state.max_time > 0) {
     chips.push({ key: "max_time", label: `Under ${state.max_time} min` });
   }
+  if (state.max_calories > 0) {
+    chips.push({ key: "max_calories", label: `Under ${state.max_calories} kcal` });
+  }
+  if (state.min_protein > 0) {
+    chips.push({ key: "min_protein", label: `${state.min_protein}g+ Protein` });
+  }
   if (state.sort && state.sort !== "popular") {
-    chips.push({ key: "sort", label: `Sort: ${state.sort}` });
+    chips.push({ key: "sort", label: `Sort: ${state.sort.replace("_", " ")}` });
   }
   if (state.q) {
     chips.push({ key: "q", label: `Search: "${state.q}"` });
@@ -859,9 +1075,24 @@ function clearSingleFilter(key) {
       b.classList.toggle("active", active);
       b.setAttribute("aria-pressed", String(active));
     });
+  } else if (key === "dietary") {
+    state.dietary = "All";
+    document.querySelectorAll("#dietaryChips .chip").forEach((b) => {
+      const active = b.dataset.dietary === "All";
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
   } else if (key === "max_time") {
     state.max_time = 0;
     document.getElementById("timeSelect").value = "0";
+  } else if (key === "max_calories") {
+    state.max_calories = 0;
+    const el = document.getElementById("maxCalSelect");
+    if (el) el.value = "0";
+  } else if (key === "min_protein") {
+    state.min_protein = 0;
+    const el = document.getElementById("minProteinSelect");
+    if (el) el.value = "0";
   } else if (key === "sort") {
     state.sort = "popular";
     document.getElementById("sortSelect").value = "popular";
@@ -1172,9 +1403,22 @@ function refreshDiscoveryExperience(options = {}) {
     });
   }
 
-  // Row 7+: Top Cuisine rows & New to Explore (when viewing All Cuisines)
+  // Row 7+: Pakistani Favourites, Top Cuisine rows & New to Explore (when viewing All Cuisines)
   if (state.cuisine === "All") {
-    const topCuisines = allCuisines.slice(0, 2).map((c) => c.name);
+    const pkRecipes = catalogRecipes.filter((r) => (r.cuisines || []).includes("Pakistani")).slice(0, 12);
+    if (pkRecipes.length) {
+      rows.push({
+        id: "row-cuisine-pakistani",
+        title: "Pakistani Favourites",
+        recipes: pkRecipes,
+        isRecommended: false,
+      });
+    }
+
+    const topCuisines = allCuisines
+      .filter((c) => c.name !== "Pakistani")
+      .slice(0, 2)
+      .map((c) => c.name);
     topCuisines.forEach((cName, idx) => {
       const cRecipes = catalogRecipes.filter((r) => (r.cuisines || []).includes(cName)).slice(0, 12);
       if (cRecipes.length) {
@@ -1243,7 +1487,13 @@ function renderHeroBanner(direction = 0) {
     typeof r.per_serving_calories === "number"
       ? `${r.per_serving_calories.toLocaleString()} kcal / serving`
       : null;
-  const metaParts = [cuisine, timeLabel, r.skill_level || "Easy", calLabel].filter(Boolean);
+  const timeMetaHtml = `<span class="hero-meta-time"><span class="hero-time-dot" aria-hidden="true"></span>${escapeHtml(timeLabel)}</span>`;
+  const metaHtmlParts = [
+    `<span>${escapeHtml(cuisine)}</span>`,
+    timeMetaHtml,
+    `<span>${escapeHtml(r.skill_level || "Easy")}</span>`,
+    calLabel ? `<span>${escapeHtml(calLabel)}</span>` : null,
+  ].filter(Boolean);
 
   const existingStage = wrap.querySelector(".hero-photo-stage");
   const existingCopy = wrap.querySelector(".hero-copy-block");
@@ -1255,7 +1505,7 @@ function renderHeroBanner(direction = 0) {
     existingCopy.innerHTML = `
       <div class="hero-cuisine-line">${escapeHtml(r.recommend_reason || cuisine)}</div>
       <h1 id="heroTitle">${escapeHtml(r.title)}</h1>
-      <div class="hero-meta">${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span aria-hidden="true">·</span>')}</div>
+      <div class="hero-meta">${metaHtmlParts.join('<span aria-hidden="true">·</span>')}</div>
       <p class="hero-desc">${escapeHtml(r.description || "Step-by-step guided cooking with built-in timers.")}</p>
     `;
     requestAnimationFrame(() => {
@@ -1309,7 +1559,7 @@ function renderHeroBanner(direction = 0) {
       <div class="hero-copy-block">
         <div class="hero-cuisine-line">${escapeHtml(r.recommend_reason || cuisine)}</div>
         <h1 id="heroTitle">${escapeHtml(r.title)}</h1>
-        <div class="hero-meta">${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span aria-hidden="true">·</span>')}</div>
+        <div class="hero-meta">${metaHtmlParts.join('<span aria-hidden="true">·</span>')}</div>
         <p class="hero-desc">${escapeHtml(r.description || "Step-by-step guided cooking with built-in timers.")}</p>
       </div>
       <div class="hero-footer-bar">
@@ -1443,6 +1693,12 @@ function renderRecipeCard(r, showReason = false, allowNotInterested = false) {
   const isLiked = reaction === "like";
   const isDisliked = reaction === "not_interested";
 
+  const ratingHtml =
+    r.rating_count > 0 && typeof r.rating_avg === "number"
+      ? `<span class="card-rating-badge" aria-label="Rated ${r.rating_avg} out of 5">★ ${r.rating_avg}</span>`
+      : "";
+  const skillLabel = r.skill_level || "Easy";
+
   card.innerHTML = `
     <div class="card-media-wrap">
       <img
@@ -1482,14 +1738,15 @@ function renderRecipeCard(r, showReason = false, allowNotInterested = false) {
         ${escapeHtml(r.title)}
       </button>
       <div class="card-meta-row">
-        <span>${escapeHtml(cuisineLabel)}</span>
-        <span aria-hidden="true">·</span>
-        <span>${timePrefix}${r.cooking_time} min</span>
+        <span class="card-meta-chip">${escapeHtml(cuisineLabel)}</span>
+        <span class="card-meta-chip">${ICONS.clock} ${timePrefix}${r.cooking_time} min</span>
+        <span class="card-diff-tag"><span aria-hidden="true">◆</span> ${escapeHtml(skillLabel)}</span>
         ${
           typeof r.per_serving_calories === "number"
-            ? `<span aria-hidden="true">·</span><span>${r.per_serving_calories.toLocaleString()} kcal</span>`
+            ? `<span class="card-meta-chip">${r.per_serving_calories.toLocaleString()} kcal</span>`
             : ""
         }
+        ${ratingHtml}
       </div>
       ${
         r.id >= 0
@@ -1552,6 +1809,11 @@ function renderRecipeCard(r, showReason = false, allowNotInterested = false) {
       e.stopPropagation();
       const next = SousChefRecommender.toggleReaction(SousChefRecommender.getUserId(), r.id, "like");
       syncCardReactionButtons(r.id, likeBtn);
+      fetch(`/api/recipes/${r.id}/reaction`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ reaction: next }),
+      }).catch(() => {});
       showToast(
         next === "like"
           ? `More dishes like "${r.title}" will appear in your feed`
@@ -1570,6 +1832,11 @@ function renderRecipeCard(r, showReason = false, allowNotInterested = false) {
       e.stopPropagation();
       const next = SousChefRecommender.toggleReaction(SousChefRecommender.getUserId(), r.id, "not_interested");
       syncCardReactionButtons(r.id, notIntBtn);
+      fetch(`/api/recipes/${r.id}/reaction`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ reaction: next }),
+      }).catch(() => {});
       showToast(
         next === "not_interested"
           ? `We'll show fewer dishes like "${r.title}"`
@@ -1660,7 +1927,10 @@ async function loadRecipes(reset = false, options = {}) {
     q: state.q,
     cuisine: state.cuisine,
     skill: state.skill,
+    dietary: state.dietary || "All",
     max_time: state.max_time,
+    max_calories: state.max_calories || 0,
+    min_protein: state.min_protein || 0,
     sort: state.sort,
     page: state.page,
     limit: 12,
@@ -1786,18 +2056,24 @@ function animateCardToDetailHero(triggerEl) {
 
 async function openRecipeModal(recipeId, triggerEl = null) {
   const reqId = ++recipeModalRequestId;
+  activeRemixToken += 1;
   if (recipeModalAbortController) recipeModalAbortController.abort();
   recipeModalAbortController = new AbortController();
 
   try {
     const res = await fetch(`/api/recipes/${recipeId}`, {
       signal: recipeModalAbortController.signal,
+      headers: apiHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const recipeData = await res.json();
     if (reqId !== recipeModalRequestId) return;
 
     activeRecipe = recipeData;
+    activeOriginalDish = null;
+    activeRemixMeta = null;
+    activeScale = 1;
+    activeUnitSystem = "us";
     stopAllTimers();
     cookingSession = null;
 
@@ -1817,8 +2093,13 @@ async function openRecipeModal(recipeId, triggerEl = null) {
 function openDishObject(dish, triggerEl = null) {
   if (!dish) return;
   recipeModalRequestId += 1;
+  activeRemixToken += 1;
   if (recipeModalAbortController) recipeModalAbortController.abort();
   activeRecipe = dish;
+  activeOriginalDish = null;
+  activeRemixMeta = null;
+  activeScale = 1;
+  activeUnitSystem = "us";
   stopAllTimers();
   cookingSession = null;
   renderRecipeOverview();
@@ -1828,12 +2109,234 @@ function openDishObject(dish, triggerEl = null) {
 
 function closeRecipeModal() {
   recipeModalRequestId += 1;
+  activeRemixToken += 1;
   if (recipeModalAbortController) recipeModalAbortController.abort();
   inlineSwapToken += 1;
   inlineSimplifyToken += 1;
   stopAllTimers();
   cookingSession = null;
   closeModal("recipeModal");
+}
+
+function parseQtyToken(token) {
+  const s = String(token || "").trim();
+  const unicodeFracs = { "½": 0.5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": 0.25, "¾": 0.75, "⅛": 0.125 };
+  let total = 0;
+  for (const ch of s) {
+    if (unicodeFracs[ch]) return unicodeFracs[ch];
+  }
+  const mixed = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (mixed) return parseInt(mixed[1], 10) + parseInt(mixed[2], 10) / parseInt(mixed[3], 10);
+  const frac = s.match(/^(\d+)\/(\d+)$/);
+  if (frac && parseInt(frac[2], 10) !== 0) return parseInt(frac[1], 10) / parseInt(frac[2], 10);
+  const num = parseFloat(s);
+  return Number.isFinite(num) ? num : total || null;
+}
+
+function formatQtyNum(val) {
+  if (!Number.isFinite(val) || val <= 0) return "";
+  const rounded = Math.round(val * 100) / 100;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.04) return String(Math.round(rounded));
+  const fracs = [
+    [0.25, "1/4"],
+    [0.33, "1/3"],
+    [0.5, "1/2"],
+    [0.67, "2/3"],
+    [0.75, "3/4"],
+  ];
+  const whole = Math.floor(rounded);
+  const rem = rounded - whole;
+  for (const [f, label] of fracs) {
+    if (Math.abs(rem - f) < 0.05) return whole > 0 ? `${whole} ${label}` : label;
+  }
+  return rounded.toFixed(rounded < 10 ? 1 : 0).replace(/\.0$/, "");
+}
+
+function formatScaledConvertedIngredient(line, scale, unitSystem) {
+  const raw = String(line || "").trim();
+  if (!raw) return "";
+  const m = raw.match(
+    /^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?|[½⅓⅔¼¾⅛])(?:\s*(?:-|to)\s*(\d+\/\d+|\d+(?:\.\d+)?))?\s*(cups?|tbsps?|tablespoons?|tsps?|teaspoons?|oz|ounces?|lbs?|pounds?|fl\s*oz|quarts?|pints?|g|grams?|kg|ml|l|liters?)?\b(.*)$/i
+  );
+  if (!m) return raw;
+
+  const q1 = parseQtyToken(m[1]);
+  if (q1 === null) return raw;
+  const q2 = m[2] ? parseQtyToken(m[2]) : null;
+  let scaled1 = q1 * scale;
+  let scaled2 = q2 !== null ? q2 * scale : null;
+  let unit = (m[3] || "").trim();
+  const rest = m[4] || "";
+
+  if (unit && unitSystem === "metric") {
+    const u = unit.toLowerCase();
+    const toMetric = {
+      cup: ["ml", 240],
+      cups: ["ml", 240],
+      tbsp: ["ml", 15],
+      tbsps: ["ml", 15],
+      tablespoon: ["ml", 15],
+      tablespoons: ["ml", 15],
+      tsp: ["ml", 5],
+      tsps: ["ml", 5],
+      teaspoon: ["ml", 5],
+      teaspoons: ["ml", 5],
+      oz: ["g", 28.35],
+      ounce: ["g", 28.35],
+      ounces: ["g", 28.35],
+      lb: ["g", 453.6],
+      lbs: ["g", 453.6],
+      pound: ["g", 453.6],
+      pounds: ["g", 453.6],
+      pint: ["ml", 473],
+      pints: ["ml", 473],
+      quart: ["ml", 946],
+      quarts: ["ml", 946],
+    };
+    const key = u.replace(/\s+/g, "");
+    if (key === "floz") {
+      scaled1 *= 29.57;
+      if (scaled2 !== null) scaled2 *= 29.57;
+      unit = "ml";
+    } else if (toMetric[u]) {
+      const [mUnit, mult] = toMetric[u];
+      scaled1 *= mult;
+      if (scaled2 !== null) scaled2 *= mult;
+      unit = mUnit;
+      if (unit === "g" && scaled1 >= 1000) {
+        scaled1 /= 1000;
+        if (scaled2 !== null) scaled2 /= 1000;
+        unit = "kg";
+      }
+    }
+  } else if (unit && unitSystem === "us") {
+    const u = unit.toLowerCase();
+    if (u === "g" || u === "gram" || u === "grams") {
+      scaled1 /= 28.35;
+      if (scaled2 !== null) scaled2 /= 28.35;
+      unit = "oz";
+    } else if (u === "kg") {
+      scaled1 *= 2.205;
+      if (scaled2 !== null) scaled2 *= 2.205;
+      unit = "lb";
+    } else if (u === "ml") {
+      if (scaled1 >= 60) {
+        scaled1 /= 240;
+        if (scaled2 !== null) scaled2 /= 240;
+        unit = "cup";
+      } else {
+        scaled1 /= 15;
+        if (scaled2 !== null) scaled2 /= 15;
+        unit = "tbsp";
+      }
+    }
+  }
+
+  const qtyStr = scaled2 !== null ? `${formatQtyNum(scaled1)}-${formatQtyNum(scaled2)}` : formatQtyNum(scaled1);
+  const cleanRest = rest ? (/^[,\.)\s]/.test(rest) ? rest : ` ${rest}`) : "";
+  return `${qtyStr}${unit ? " " + unit : ""}${cleanRest}`.replace(/\s{2,}/g, " ").trim();
+}
+
+function setRecipeScale(newScale) {
+  const clamped = Math.max(0.5, Math.min(6, Number(newScale) || 1));
+  activeScale = Math.round(clamped * 2) / 2;
+  renderRecipeOverview();
+}
+
+function setRecipeUnitSystem(unitSys) {
+  activeUnitSystem = unitSys === "metric" ? "metric" : "us";
+  renderRecipeOverview();
+}
+
+async function applyRecipeRemix(remixType) {
+  if (!activeRecipe || activeRecipe.id < 0) {
+    showToast("Remix works on catalog recipes");
+    return;
+  }
+  const reqToken = ++activeRemixToken;
+  const sourceRecipe = activeOriginalDish || activeRecipe;
+  if (!activeOriginalDish) activeOriginalDish = JSON.parse(JSON.stringify(activeRecipe));
+
+  const bar = document.getElementById("remixBarContainer");
+  if (bar) {
+    bar.querySelectorAll(".remix-chip").forEach((b) => (b.disabled = true));
+  }
+  try {
+    const res = await fetch(`/api/recipes/${sourceRecipe.id}/remix`, {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ remix_type: remixType }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const remixed = await res.json();
+    if (reqToken !== activeRemixToken) return;
+    activeRecipe = remixed;
+    activeRemixMeta = {
+      type: remixType,
+      label: remixed.remix_label || remixType,
+      summary: remixed.remix_summary || "",
+    };
+    renderRecipeOverview();
+    showToast(`Applied ${activeRemixMeta.label} remix`, { title: "Recipe Remixed" });
+  } catch {
+    if (reqToken !== activeRemixToken) return;
+    showToast("Could not remix this recipe right now");
+  } finally {
+    if (reqToken === activeRemixToken && bar) {
+      bar.querySelectorAll(".remix-chip").forEach((b) => (b.disabled = false));
+    }
+  }
+}
+
+function restoreOriginalRecipe() {
+  if (!activeOriginalDish) return;
+  activeRemixToken += 1;
+  activeRecipe = activeOriginalDish;
+  activeOriginalDish = null;
+  activeRemixMeta = null;
+  renderRecipeOverview();
+  showToast("Restored original recipe");
+}
+
+async function submitRecipeRating(stars) {
+  if (!activeRecipe || activeRecipe.id < 0) return;
+  try {
+    const res = await fetch(`/api/recipes/${activeRecipe.id}/rating`, {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ stars }),
+    });
+    if (!res.ok) throw new Error("Rating failed");
+    const stats = await res.json();
+    activeRecipe.community_rating = stats;
+    renderRecipeOverview();
+    showToast(`Rated ${stars}/5 stars`, { title: "Rating Saved" });
+  } catch {
+    showToast("Could not save rating");
+  }
+}
+
+async function savePersonalRecipeNote() {
+  if (!activeRecipe || activeRecipe.id < 0) return;
+  const input = document.getElementById("personalNoteInput");
+  const status = document.getElementById("personalNoteStatus");
+  if (!input) return;
+  const noteText = input.value;
+  if (status) status.textContent = "Saving...";
+  try {
+    const res = await fetch(`/api/recipes/${activeRecipe.id}/note`, {
+      method: "PUT",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ note_text: noteText }),
+    });
+    if (!res.ok) throw new Error("Failed");
+    const saved = await res.json();
+    activeRecipe.personal_note = saved;
+    if (status) status.textContent = saved.note_text ? "Saved privately to your cookbook" : "Cleared";
+    showToast("Personal note saved", { title: "Cooking Note Saved" });
+  } catch {
+    if (status) status.textContent = "Failed to save note";
+  }
 }
 
 function renderRecipeOverview() {
@@ -1847,12 +2350,31 @@ function renderRecipeOverview() {
   const isLiked = reaction === "like";
   const isDisliked = reaction === "not_interested";
 
+  const baseServings = r.servings_num || 4;
+  const scaledServings = Math.max(1, Math.round(baseServings * activeScale * 10) / 10);
+  const totalCalScaled = typeof r.total_calories === "number" ? Math.round(r.total_calories * activeScale) : null;
+  const perServingCal = typeof r.per_serving_calories === "number" ? r.per_serving_calories : (totalCalScaled ? Math.round(totalCalScaled / scaledServings) : 0);
+  const perProtein = typeof r.per_serving_protein_g === "number" ? r.per_serving_protein_g : 0;
+  const perCarbs = typeof r.per_serving_carbs_g === "number" ? r.per_serving_carbs_g : 0;
+  const perFat = typeof r.per_serving_fat_g === "number" ? r.per_serving_fat_g : 0;
+
   const calSummary =
-    typeof r.total_calories === "number"
-      ? `${r.total_calories.toLocaleString()} kcal total (${(r.per_serving_calories || 0).toLocaleString()} kcal / serving)`
+    totalCalScaled !== null
+      ? `${totalCalScaled.toLocaleString()} kcal total (${perServingCal.toLocaleString()} kcal / serving)`
       : null;
   const metaItems = [...(r.cuisines || []).slice(0, 2), r.skill_level || "Easy", timeLabel, calSummary].filter(Boolean);
   const stepsList = Array.isArray(r.steps) ? r.steps : [];
+
+  const ratingStats = r.community_rating || { average: r.rating_avg || 0, count: r.rating_count || 0, user_stars: null };
+  const userStars = ratingStats.user_stars || 0;
+  const personalNote = (r.personal_note && r.personal_note.note_text) || "";
+  const remixTypes = [
+    ["vegetarian", "Make Vegetarian"],
+    ["dairy_free", "Dairy-Free"],
+    ["higher_protein", "Higher Protein"],
+    ["faster", "Under 25 Min"],
+    ["spicier", "Spicier"],
+  ];
 
   body.innerHTML = `
     <div class="detail-header-spread">
@@ -1863,12 +2385,38 @@ function renderRecipeOverview() {
         <div class="detail-meta-line">${metaItems.map((m) => `<span>${escapeHtml(m)}</span>`).join('<span aria-hidden="true">·</span>')}</div>
         <h2 id="recipeModalTitle" class="detail-title">${escapeHtml(r.title)}</h2>
         <p class="detail-desc">${escapeHtml(r.description || "")}</p>
+
+        <div class="macros-strip" aria-label="Nutrition per serving">
+          <div class="macro-pill">
+            <span class="macro-pill-label">Calories</span>
+            <span class="macro-pill-val">${perServingCal.toLocaleString()} kcal</span>
+          </div>
+          <div class="macro-pill">
+            <span class="macro-pill-label">Protein</span>
+            <span class="macro-pill-val">${perProtein}g</span>
+          </div>
+          <div class="macro-pill">
+            <span class="macro-pill-label">Carbs</span>
+            <span class="macro-pill-val">${perCarbs}g</span>
+          </div>
+          <div class="macro-pill">
+            <span class="macro-pill-label">Fat</span>
+            <span class="macro-pill-val">${perFat}g</span>
+          </div>
+        </div>
+
         <div class="detail-primary-actions">
           <button type="button" class="btn btn-primary btn-lg" onclick="startCookingMode()">
             ${ICONS.play} Start Cooking
           </button>
           <button type="button" class="btn btn-outline ${saved ? "saved" : ""}" id="detailSaveBtn" aria-pressed="${saved}" onclick="toggleSaveDish(activeRecipe, this)">
             ${renderSaveIconLayers(saved)} <span>${saved ? "Saved" : "Save"}</span>
+          </button>
+          <button type="button" class="btn btn-outline detail-add-shop-btn" onclick="addRecipeToShoppingList()">
+            + Shopping List
+          </button>
+          <button type="button" class="btn btn-outline detail-print-btn" onclick="window.print()">
+            Print
           </button>
         </div>
         ${
@@ -1884,15 +2432,42 @@ function renderRecipeOverview() {
             <button type="button" id="detailDislikeBtn" class="btn ${isDisliked ? "btn-primary" : "btn-outline"} btn-sm" aria-pressed="${isDisliked}" onclick="recordDetailFeedback('not_interested', this)">
               ${ICONS.thumbDown} Dislike
             </button>
-            <button type="button" class="btn btn-outline btn-sm btn-mascot" onclick="openAIChefWithPrompt('Tell me tips for ${escapeHtml(r.title)}')">
+            <button type="button" class="btn btn-ai-secondary btn-sm btn-mascot" onclick="openAIChefWithPrompt('Give me practical cooking tips for ' + activeRecipe.title)">
               <img src="/static/img/souschef-mascot.jpg" alt="" class="mascot-avatar-btn" aria-hidden="true" />
               Ask SousChef AI
             </button>
+          </div>
+          <div class="rating-stars-bar" id="recipeRatingBar" role="group" aria-label="Rate this recipe">
+            ${[1, 2, 3, 4, 5]
+              .map(
+                (st) =>
+                  `<button type="button" class="star-btn ${st <= (userStars || Math.round(ratingStats.average)) ? "filled" : ""}" aria-label="Rate ${st} out of 5 stars" onclick="submitRecipeRating(${st})">${st <= (userStars || Math.round(ratingStats.average)) ? "★" : "☆"}</button>`
+              )
+              .join("")}
+            <span class="rating-summary-text">${ratingStats.count ? `${ratingStats.average}/5 (${ratingStats.count})` : "Be the first to rate"}</span>
+          </div>
+          <div class="remix-bar" id="remixBarContainer">
+            <span class="remix-label">AI Remix:</span>
+            ${remixTypes
+              .map(
+                ([key, label]) =>
+                  `<button type="button" class="remix-chip" aria-pressed="${activeRemixMeta && activeRemixMeta.type === key ? "true" : "false"}" onclick="applyRecipeRemix('${key}')">${escapeHtml(label)}</button>`
+              )
+              .join("")}
           </div>`
             : ""
         }
       </div>
     </div>
+
+    ${
+      activeRemixMeta
+        ? `<div class="remix-banner">
+             <span><strong>${escapeHtml(activeRemixMeta.label)} Remix:</strong> ${escapeHtml(activeRemixMeta.summary)}</span>
+             <button type="button" class="btn btn-outline btn-sm" onclick="restoreOriginalRecipe()">Restore Original</button>
+           </div>`
+        : ""
+    }
 
     <div class="detail-mobile-jump">
       <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('detailIngredientsSection')?.scrollIntoView({behavior: prefersReducedMotion() ? 'auto' : 'smooth'})">Ingredients</button>
@@ -1908,13 +2483,31 @@ function renderRecipeOverview() {
           </div>
           <button type="button" class="btn btn-outline btn-sm" id="markAllIngBtn" onclick="toggleAllIngredients()">Mark All Have</button>
         </div>
+        <div class="recipe-scaler-bar">
+          <div class="scaler-controls" aria-label="Scale recipe servings">
+            <span class="scaler-label">Servings:</span>
+            <button type="button" class="scaler-btn" aria-label="Decrease scale" onclick="setRecipeScale(activeScale - 0.5)">-</button>
+            <span class="scaler-value">${scaledServings} (${activeScale}x)</span>
+            <button type="button" class="scaler-btn" aria-label="Increase scale" onclick="setRecipeScale(activeScale + 0.5)">+</button>
+            <button type="button" class="scaler-btn ${activeScale === 0.5 ? "active" : ""}" onclick="setRecipeScale(0.5)">0.5x</button>
+            <button type="button" class="scaler-btn ${activeScale === 1 ? "active" : ""}" onclick="setRecipeScale(1)">1x</button>
+            <button type="button" class="scaler-btn ${activeScale === 2 ? "active" : ""}" onclick="setRecipeScale(2)">2x</button>
+          </div>
+          <div class="unit-toggle-group" role="group" aria-label="Unit system">
+            <button type="button" class="unit-toggle-btn" aria-pressed="${activeUnitSystem === "us"}" onclick="setRecipeUnitSystem('us')">US</button>
+            <button type="button" class="unit-toggle-btn" aria-pressed="${activeUnitSystem === "metric"}" onclick="setRecipeUnitSystem('metric')">Metric</button>
+          </div>
+        </div>
         <ul class="ing-list">
           ${r.ingredients
             .map((ing, idx) => {
               if (!ing || !ing.trim()) return "";
+              const displayIng = formatScaledConvertedIngredient(ing, activeScale, activeUnitSystem);
               const calItem = Array.isArray(r.ingredient_calories) ? r.ingredient_calories[idx] : null;
+              const scaledCal = calItem ? Math.round(calItem.calories * activeScale) : null;
+              const scaledGrams = calItem && calItem.grams > 0 ? Math.round(calItem.grams * activeScale) : 0;
               const calText = calItem
-                ? `${calItem.calories.toLocaleString()} kcal${calItem.grams > 0 ? ` · ${Math.round(calItem.grams)}g` : ""}`
+                ? `${scaledCal.toLocaleString()} kcal${scaledGrams > 0 ? ` · ${scaledGrams}g` : ""}`
                 : "";
               const matchedTitle = calItem
                 ? `USDA match: ${calItem.matched_food}${calItem.note ? ` (${calItem.note})` : ""}`
@@ -1923,8 +2516,8 @@ function renderRecipeOverview() {
             <li class="ing-item" onclick="toggleIngredientCheck(this)">
               <div class="ing-item-top">
                 <div class="ing-item-left">
-                  <input type="checkbox" aria-label="${escapeHtml(ing)}" onclick="event.stopPropagation(); syncIngredientRow(this.closest('.ing-item'), this.checked)" />
-                  <span>${escapeHtml(ing)}</span>
+                  <input type="checkbox" aria-label="${escapeHtml(displayIng)}" onclick="event.stopPropagation(); syncIngredientRow(this.closest('.ing-item'), this.checked)" />
+                  <span>${escapeHtml(displayIng)}</span>
                 </div>
                 <button type="button" class="ing-swap-btn" onclick="event.stopPropagation(); replaceIngredientWithAI(${idx}, this)" title="Ask SousChef AI to replace this ingredient">
                   AI Swap
@@ -1944,10 +2537,10 @@ function renderRecipeOverview() {
             .join("")}
         </ul>
         ${
-          typeof r.total_calories === "number"
+          totalCalScaled !== null
             ? `<div class="ing-total-footer">
-                 <span>Total: <strong>${r.total_calories.toLocaleString()} kcal</strong></span>
-                 <span>Per Serving (${r.servings_num || 4}): <strong>${(r.per_serving_calories || 0).toLocaleString()} kcal</strong></span>
+                 <span>Total (${scaledServings} servings): <strong>${totalCalScaled.toLocaleString()} kcal</strong></span>
+                 <span>Per Serving: <strong>${perServingCal.toLocaleString()} kcal</strong></span>
                </div>`
             : ""
         }
@@ -1977,6 +2570,20 @@ function renderRecipeOverview() {
     </div>
 
     <div class="detail-body">
+      ${
+        r.id >= 0
+          ? `<div class="personal-note-box">
+               <div class="personal-note-header">
+                 <label for="personalNoteInput" style="font-weight:700;">My Personal Cooking Notes</label>
+                 <button type="button" class="btn btn-outline btn-sm" onclick="savePersonalRecipeNote()">Save Note</button>
+               </div>
+               <textarea id="personalNoteInput" class="personal-note-textarea" placeholder="Add private tweaks (e.g. 'Used half the salt, added extra green chilies')...">${escapeHtml(personalNote)}</textarea>
+               <div class="personal-note-footer">
+                 <span id="personalNoteStatus">${personalNote ? "Saved privately to your cookbook" : "Only visible to you"}</span>
+               </div>
+             </div>`
+          : ""
+      }
 
       <div class="detail-comments-section" id="recipeCommentsSection">
         <div class="comments-header">
@@ -2080,6 +2687,11 @@ function recordDetailFeedback(type, btnEl) {
       dislikeBtn.setAttribute("aria-pressed", String(isDisliked));
     }
     syncCardReactionButtons(activeRecipe.id);
+    fetch(`/api/recipes/${activeRecipe.id}/reaction`, {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ reaction: next }),
+    }).catch(() => {});
 
     if (type === "like") {
       showToast(
@@ -2913,6 +3525,21 @@ function renderCustomDishSuggestions() {
   });
 }
 
+function clearAIChatHistory() {
+  aiChatHistory = [];
+  const box = document.getElementById("aiChatBox");
+  if (box) {
+    box.innerHTML = `
+      <div class="chat-bot-row">
+        <img src="/static/img/souschef-mascot.jpg" alt="" class="chat-bot-avatar" aria-hidden="true" />
+        <div class="chat-msg bot">
+          Chat cleared! Ask me about any recipe, cooking mishap, ingredient swap, or pantry idea.
+        </div>
+      </div>
+    `;
+  }
+}
+
 function sendQuickPrompt(text) {
   document.getElementById("aiChefInput").value = text;
   submitAIChefQuery(text);
@@ -2934,16 +3561,39 @@ async function submitAIChefQuery(text, options = {}) {
   userDiv.textContent = text;
   box.appendChild(userDiv);
 
+  const activeCtx = activeRecipe
+    ? {
+        active_recipe_id: activeRecipe.id,
+        recipe_title: activeRecipe.title,
+        ingredients: (activeRecipe.ingredients || []).slice(0, 20),
+        steps: (activeRecipe.steps || []).slice(0, 15).map((s) => s.text),
+        current_step_index: cookingSession ? cookingSession.stepIdx : null,
+        current_step_text:
+          cookingSession && activeRecipe.steps && activeRecipe.steps[cookingSession.stepIdx]
+            ? activeRecipe.steps[cookingSession.stepIdx].text
+            : null,
+        dietary_filter: state.dietary && state.dietary !== "All" ? state.dietary : null,
+      }
+    : {
+        dietary_filter: state.dietary && state.dietary !== "All" ? state.dietary : null,
+      };
+  const mergedCtx = options.context ? { ...activeCtx, ...options.context } : activeCtx;
+
   const res = await fetch("/api/ai-chef", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       message: text,
       mode: options.mode || "auto",
-      context: options.context || null,
+      context: mergedCtx,
+      history: aiChatHistory.slice(-12),
     }),
   });
   const data = await res.json();
+
+  aiChatHistory.push({ role: "user", content: text });
+  aiChatHistory.push({ role: "assistant", content: data.reply || "" });
+  if (aiChatHistory.length > 24) aiChatHistory = aiChatHistory.slice(-24);
 
   const botRow = document.createElement("div");
   botRow.className = "chat-bot-row";
@@ -2955,7 +3605,7 @@ async function submitAIChefQuery(text, options = {}) {
 
   const botDiv = document.createElement("div");
   botDiv.className = "chat-msg bot";
-  botDiv.innerHTML = escapeHtml(data.reply).replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+  botDiv.innerHTML = escapeHtml(data.reply || "").replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
 
   if (data.recipes && data.recipes.length > 0) {
     data.recipes.forEach((r) => {
@@ -3060,4 +3710,392 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+// ---------------- What's In My Fridge Matcher ----------------
+const QUICK_PANTRY_STAPLES = [
+  "chicken",
+  "onion",
+  "tomato",
+  "garlic",
+  "ginger",
+  "eggs",
+  "basmati rice",
+  "yogurt",
+  "potatoes",
+  "lentils",
+  "chickpeas",
+  "spinach",
+  "pasta",
+  "cheese",
+  "butter",
+  "lemon",
+  "cream",
+  "olive oil",
+];
+
+function openFridgeModal(triggerEl) {
+  renderFridgeChips();
+  openModal("fridgeModal", triggerEl);
+}
+
+function closeFridgeModal() {
+  closeModal("fridgeModal");
+}
+
+function renderFridgeChips() {
+  const pantryEl = document.getElementById("fridgePantryChips");
+  const selectedEl = document.getElementById("fridgeSelectedChips");
+  if (pantryEl) {
+    pantryEl.innerHTML = QUICK_PANTRY_STAPLES.map((item) => {
+      const active = selectedFridgeIngredients.has(item);
+      return `<button type="button" class="chip ${active ? "active" : ""}" aria-pressed="${active}" onclick="toggleFridgeChip('${escapeHtml(item)}')">${escapeHtml(item)}</button>`;
+    }).join("");
+  }
+  if (selectedEl) {
+    const arr = Array.from(selectedFridgeIngredients);
+    selectedEl.innerHTML = arr.length
+      ? arr
+          .map(
+            (item) =>
+              `<button type="button" class="active-filter-pill" onclick="toggleFridgeChip('${escapeHtml(item)}')">${escapeHtml(item)} ×</button>`
+          )
+          .join("")
+      : `<span class="section-sub">Pick at least 1 ingredient above to match against 1,407 recipes.</span>`;
+  }
+}
+
+function toggleFridgeChip(name) {
+  const norm = String(name || "").trim().toLowerCase();
+  if (!norm) return;
+  if (selectedFridgeIngredients.has(norm)) selectedFridgeIngredients.delete(norm);
+  else selectedFridgeIngredients.add(norm);
+  renderFridgeChips();
+}
+
+function addFridgeCustomIngredient(e) {
+  e.preventDefault();
+  const input = document.getElementById("fridgeCustomInput");
+  const val = (input?.value || "").trim().toLowerCase();
+  if (!val) return;
+  val.split(",").forEach((part) => {
+    const cleaned = part.trim();
+    if (cleaned) selectedFridgeIngredients.add(cleaned);
+  });
+  if (input) input.value = "";
+  renderFridgeChips();
+}
+
+async function runFridgeMatch() {
+  const resultsEl = document.getElementById("fridgeMatchResults");
+  const ingredients = Array.from(selectedFridgeIngredients);
+  if (!ingredients.length) {
+    showToast("Add at least one ingredient first");
+    return;
+  }
+  if (resultsEl) {
+    resultsEl.innerHTML = `<p class="section-sub">Matching against 1,407 recipes...</p>`;
+  }
+  try {
+    const res = await fetch("/api/fridge-match", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ ingredients, limit: 12 }),
+    });
+    const data = await res.json();
+    const matches = data.recipes || [];
+    if (!matches.length) {
+      resultsEl.innerHTML = `<p class="section-sub">No close matches found. Try adding staples like onion, garlic, or oil.</p>`;
+      return;
+    }
+    resultsEl.innerHTML = `
+      <div class="fridge-results-grid">
+        ${matches
+          .map(
+            (r) => `
+          <article class="fridge-match-card">
+            <img src="${r.image_url}" alt="${escapeHtml(r.title)}" onerror="this.src='${PLACEHOLDER_SVG}'" />
+            <div class="fridge-match-body">
+              <span class="fridge-match-badge">${r.match_percent}% match · ${r.have_count}/${r.total_checked}</span>
+              <button type="button" class="card-title-btn" style="min-height:auto;" onclick="closeFridgeModal(); openRecipeModal(${r.id}, this)">${escapeHtml(r.title)}</button>
+              <div class="fridge-missing-line">${
+                r.missing_ingredients && r.missing_ingredients.length
+                  ? `Missing: ${escapeHtml(r.missing_ingredients.slice(0, 3).join(", "))}`
+                  : "You have everything!"
+              }</div>
+            </div>
+          </article>`
+          )
+          .join("")}
+      </div>
+    `;
+  } catch {
+    if (resultsEl) resultsEl.innerHTML = `<p class="section-sub">Could not match ingredients right now.</p>`;
+  }
+}
+
+// ---------------- AI Weekly Meal Planner ----------------
+function openMealPlanModal(triggerEl) {
+  openModal("mealPlanModal", triggerEl);
+  loadLatestMealPlan();
+}
+
+function closeMealPlanModal() {
+  closeModal("mealPlanModal");
+}
+
+async function loadLatestMealPlan() {
+  try {
+    const res = await fetch("/api/meal-plan", { headers: apiHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.plan) {
+      latestMealPlan = data.plan;
+      renderMealPlan(data.plan);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+async function generateWeeklyMealPlan(e) {
+  e.preventDefault();
+  const days = parseInt(document.getElementById("planDaysSelect")?.value || "7", 10);
+  const target_calories = parseInt(document.getElementById("planCalSelect")?.value || "2000", 10);
+  const dietary = document.getElementById("planDietarySelect")?.value || "";
+  const cuisine = document.getElementById("planCuisineSelect")?.value || "All";
+  const out = document.getElementById("mealPlanOutput");
+  const btn = document.getElementById("generateMealPlanBtn");
+  if (btn) btn.disabled = true;
+  if (out) out.innerHTML = `<p class="section-sub">Building your ${days}-day meal plan...</p>`;
+
+  try {
+    const res = await fetch("/api/meal-plan", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        days,
+        target_calories,
+        dietary,
+        cuisines: cuisine !== "All" ? [cuisine] : [],
+      }),
+    });
+    const data = await res.json();
+    if (data.plan) {
+      latestMealPlan = data.plan;
+      renderMealPlan(data.plan);
+      showToast(`${days}-day meal plan generated`, { title: "Meal Plan Ready" });
+    }
+  } catch {
+    if (out) out.innerHTML = `<p class="section-sub">Could not generate meal plan right now.</p>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderMealPlan(plan) {
+  const out = document.getElementById("mealPlanOutput");
+  const exportBtn = document.getElementById("exportPlanShoppingBtn");
+  if (exportBtn) exportBtn.classList.toggle("hidden", !plan || !(plan.shopping_items || []).length);
+  if (!out || !plan) return;
+  const daysList = plan.days_list || [];
+  if (!daysList.length) {
+    out.innerHTML = `<p class="section-sub">Choose your preferences above and click Generate Plan.</p>`;
+    return;
+  }
+  out.innerHTML = `
+    <div class="meal-plan-grid">
+      ${daysList
+        .map(
+          (day) => `
+        <section class="meal-day-card">
+          <div class="meal-day-header">
+            <strong>Day ${day.day}</strong>
+            <span class="section-sub">${(day.total_calories || 0).toLocaleString()} kcal · ${day.total_protein_g || 0}g protein</span>
+          </div>
+          ${(day.meals || [])
+            .map(
+              (m) => `
+            <button type="button" class="meal-slot-item" onclick="closeMealPlanModal(); openRecipeModal(${m.id}, this)">
+              <span class="meal-slot-type">${escapeHtml(m.slot)}</span>
+              <strong>${escapeHtml(m.title)}</strong>
+              <span class="section-sub">${m.per_serving_calories || 0} kcal · ${m.cooking_time} min</span>
+            </button>`
+            )
+            .join("")}
+        </section>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+async function exportMealPlanToShoppingList() {
+  if (!latestMealPlan || !(latestMealPlan.shopping_items || []).length) return;
+  try {
+    const res = await fetch("/api/shopping-list", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ items: latestMealPlan.shopping_items }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      shoppingListItems = data.items || [];
+      updateShoppingBadge();
+      showToast(`Added ${latestMealPlan.shopping_items.length} meal plan items to your Shopping List`, {
+        title: "Shopping List Updated",
+      });
+    }
+  } catch {
+    showToast("Could not export shopping list");
+  }
+}
+
+// ---------------- Smart Shopping List ----------------
+async function openShoppingModal(triggerEl) {
+  await loadShoppingList(true);
+  openModal("shoppingModal", triggerEl);
+}
+
+function closeShoppingModal() {
+  closeModal("shoppingModal");
+}
+
+async function loadShoppingList(renderAfter = true) {
+  try {
+    const res = await fetch("/api/shopping-list", { headers: apiHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    shoppingListItems = data.items || [];
+    updateShoppingBadge();
+    if (renderAfter) renderShoppingList();
+  } catch {
+    // Graceful offline
+  }
+}
+
+function renderShoppingList() {
+  const body = document.getElementById("shoppingListBody");
+  if (!body) return;
+  if (!shoppingListItems.length) {
+    body.innerHTML = `<p class="section-sub" style="padding: 16px 0;">Your shopping list is empty. Add ingredients from any recipe or meal plan.</p>`;
+    return;
+  }
+  const grouped = {};
+  shoppingListItems.forEach((item) => {
+    const aisle = item.aisle || "Other";
+    if (!grouped[aisle]) grouped[aisle] = [];
+    grouped[aisle].push(item);
+  });
+  body.innerHTML = Object.keys(grouped)
+    .map(
+      (aisle) => `
+    <section class="shopping-aisle-group">
+      <div class="shopping-aisle-title">${escapeHtml(aisle)} (${grouped[aisle].length})</div>
+      ${grouped[aisle]
+        .map(
+          (item) => `
+        <div class="shopping-item-row ${item.checked ? "checked" : ""}">
+          <label>
+            <input type="checkbox" ${item.checked ? "checked" : ""} onchange="toggleShoppingItem('${escapeHtml(item.id)}', this.checked)" />
+            <span>${escapeHtml(item.item_text)}${item.recipe_title ? ` <small style="color:var(--text-muted);">(${escapeHtml(item.recipe_title)})</small>` : ""}</span>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" aria-label="Remove ${escapeHtml(item.item_text)}" onclick="deleteShoppingItem('${escapeHtml(item.id)}')">×</button>
+        </div>`
+        )
+        .join("")}
+    </section>`
+    )
+    .join("");
+}
+
+async function addRecipeToShoppingList() {
+  if (!activeRecipe) return;
+  const items = (activeRecipe.ingredients || [])
+    .filter((i) => i && i.trim())
+    .map((i) => formatScaledConvertedIngredient(i, activeScale, activeUnitSystem));
+  if (!items.length) return;
+  try {
+    const res = await fetch("/api/shopping-list", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ items, recipe_title: activeRecipe.title }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      shoppingListItems = data.items || [];
+      updateShoppingBadge();
+      showToast(`Added ${items.length} ingredients to Shopping List`, { title: "Shopping List Updated" });
+    }
+  } catch {
+    showToast("Could not add to shopping list");
+  }
+}
+
+async function addCustomShoppingItem(e) {
+  e.preventDefault();
+  const input = document.getElementById("customShoppingInput");
+  const text = (input?.value || "").trim();
+  if (!text) return;
+  try {
+    const res = await fetch("/api/shopping-list", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ items: [text] }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      shoppingListItems = data.items || [];
+      if (input) input.value = "";
+      updateShoppingBadge();
+      renderShoppingList();
+    }
+  } catch {
+    showToast("Could not add item");
+  }
+}
+
+async function toggleShoppingItem(itemId, checked) {
+  try {
+    await fetch("/api/shopping-list", {
+      method: "PATCH",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ id: itemId, checked }),
+    });
+    const found = shoppingListItems.find((i) => i.id === itemId);
+    if (found) found.checked = checked;
+    updateShoppingBadge();
+    renderShoppingList();
+  } catch {
+    showToast("Could not update item");
+  }
+}
+
+async function deleteShoppingItem(itemId) {
+  try {
+    await fetch(`/api/shopping-list?id=${itemId}`, {
+      method: "DELETE",
+      headers: apiHeaders(),
+    });
+    shoppingListItems = shoppingListItems.filter((i) => i.id !== itemId);
+    updateShoppingBadge();
+    renderShoppingList();
+  } catch {
+    showToast("Could not remove item");
+  }
+}
+
+async function clearShoppingListItems(checkedOnly) {
+  try {
+    const url = checkedOnly ? "/api/shopping-list?checked=true" : "/api/shopping-list";
+    const res = await fetch(url, { method: "DELETE", headers: apiHeaders() });
+    if (res.ok) {
+      const data = await res.json();
+      shoppingListItems = data.items || [];
+      updateShoppingBadge();
+      renderShoppingList();
+    }
+  } catch {
+    showToast("Could not clear shopping list");
+  }
 }

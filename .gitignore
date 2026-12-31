@@ -17,4 +17,7 @@ Thumbs.db
 
 # Runtime / raw large dump
 data/comments.json
+data/souschef.db
+data/souschef.db-wal
+data/souschef.db-shm
 recipes_images.json

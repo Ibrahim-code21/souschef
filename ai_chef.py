@@ -1,4 +1,5 @@
 import base64
+import copy
 import io
 import json
 import os
@@ -9,6 +10,8 @@ import cv2
 import numpy as np
 import requests
 from PIL import Image
+
+import nutrition
 
 
 FIX_MY_DISH_RULES = [
@@ -243,22 +246,34 @@ class AIChef:
     def __init__(self, recipes: list[dict]):
         self.recipes = recipes
 
-    def respond(self, message: str, mode: str = "auto", context: dict | None = None) -> dict:
+    def respond(
+        self,
+        message: str,
+        mode: str = "auto",
+        context: dict | None = None,
+        history: list[dict] | None = None,
+    ) -> dict:
         msg = (message or "").strip()
         ctx = context or {}
+        hist = [
+            {"role": str(m.get("role", "user")), "text": str(m.get("text", ""))}
+            for m in (history or [])[-8:]
+            if isinstance(m, dict) and m.get("text")
+        ]
         if not msg and not ctx.get("step_text"):
             return {
                 "reply": (
                     "Hi! I'm **SousChef AI**. I can help you:\n"
                     "• **Fix a kitchen mishap** (too salty, watery, burnt, lumpy)\n"
                     "• **Swap missing ingredients** (e.g. \"no buttermilk\")\n"
-                    "• **Simplify a confusing step** (paste a step or click Help on any step)\n"
-                    "• **Find recipes** from ingredients you have"
+                    "• **Simplify a confusing step** (paste a step or click Simplify Step)\n"
+                    "• **Answer questions about the recipe you're viewing** or **find recipes** from ingredients"
                 ),
                 "recipes": [],
             }
 
         lower = msg.lower()
+        api_key = os.environ.get("GEMINI_API_KEY")
 
         # 1. Step Simplification / Explanation (explicit mode or step/jargon question)
         step_triggers = [
@@ -268,10 +283,10 @@ class AIChef:
         if mode == "simplify" or ctx.get("step_text") or any(t in lower for t in step_triggers):
             target_step = (ctx.get("step_text") or msg).strip()
             recipe_title = ctx.get("recipe_title") or ""
-            # Check if Gemini API is configured for richer conversational breakdown
-            api_key = os.environ.get("GEMINI_API_KEY")
             if api_key:
-                gem_reply = self._call_gemini_assistant(msg or f"Simplify this step: {target_step}", ctx, api_key)
+                gem_reply = self._call_gemini_assistant(
+                    msg or f"Simplify this step: {target_step}", ctx, api_key, hist
+                )
                 if gem_reply:
                     return {"reply": gem_reply, "recipes": []}
             return self._simplify_step(target_step, recipe_title, msg)
@@ -300,12 +315,12 @@ class AIChef:
             recipe_title = (ctx.get("recipe_title") or "").strip()
             search_text = f"{target_ing} {msg}".lower()
 
-            api_key = os.environ.get("GEMINI_API_KEY")
             if api_key and target_ing:
                 gem_reply = self._call_gemini_assistant(
                     msg or f"Can I replace '{target_ing}' in '{recipe_title}'? If yes, give exact swaps; if it cannot be replaced, clearly say so.",
                     ctx,
                     api_key,
+                    hist,
                 )
                 if gem_reply:
                     return {"reply": gem_reply, "recipes": []}
@@ -345,7 +360,7 @@ class AIChef:
                     }
 
             if api_key:
-                gem_reply = self._call_gemini_assistant(msg, ctx, api_key)
+                gem_reply = self._call_gemini_assistant(msg, ctx, api_key, hist)
                 if gem_reply:
                     return {"reply": gem_reply, "recipes": []}
 
@@ -368,6 +383,22 @@ class AIChef:
                 "recipes": [],
             }
 
+        # 3b. Active-recipe & multi-turn context-aware answers
+        if ctx.get("recipe_title") and any(
+            kw in lower
+            for kw in (
+                "this recipe", "this dish", "prep", "ahead", "store", "leftover",
+                "how many steps", "how long", "calorie", "protein", "macro",
+                "tips", "allergy", "gluten", "vegan", "vegetarian", "dairy",
+                "spicy", "serve", "pairing", "side", "more", "why",
+            )
+        ):
+            if api_key:
+                gem_reply = self._call_gemini_assistant(msg, ctx, api_key, hist)
+                if gem_reply:
+                    return {"reply": gem_reply, "recipes": []}
+            return self._answer_recipe_context_question(msg, ctx, hist)
+
         # 4. Grounded Ingredient-Based Recipe Search
         tokens = [
             t.strip()
@@ -379,6 +410,10 @@ class AIChef:
         ]
 
         if not tokens:
+            if api_key:
+                gem_reply = self._call_gemini_assistant(msg, ctx, api_key, hist)
+                if gem_reply:
+                    return {"reply": gem_reply, "recipes": []}
             return {
                 "reply": (
                     "Ask me to **fix a mishap** (\"too salty\"), **swap an ingredient** (\"no buttermilk\"), "
@@ -389,19 +424,85 @@ class AIChef:
 
         top = self._search_by_ingredients(tokens, limit=4)
         if not top:
-            api_key = os.environ.get("GEMINI_API_KEY")
             if api_key:
-                gem_reply = self._call_gemini_assistant(msg, ctx, api_key)
+                gem_reply = self._call_gemini_assistant(msg, ctx, api_key, hist)
                 if gem_reply:
                     return {"reply": gem_reply, "recipes": []}
             return {
-                "reply": f"I couldn't find an exact match for **{', '.join(tokens)}** in the 1,372 recipes. Try fewer or simpler ingredients.",
+                "reply": f"I couldn't find an exact match for **{', '.join(tokens)}** in the {len(self.recipes)} recipes. Try fewer or simpler ingredients.",
                 "recipes": [],
             }
 
         return {
             "reply": f"Here are {len(top)} grounded recipes matching **{', '.join(tokens)}**:",
             "recipes": top,
+        }
+
+    @staticmethod
+    def _answer_recipe_context_question(msg: str, ctx: dict, hist: list[dict]) -> dict:
+        lower = msg.lower()
+        title = ctx.get("recipe_title") or "this recipe"
+        ingredients = ctx.get("ingredients") or []
+        steps = ctx.get("steps") or []
+        ing_joined = " ".join(str(x) for x in ingredients).lower()
+
+        if "prep" in lower or "ahead" in lower:
+            chop_items = [i for i in ingredients if any(k in i.lower() for k in ("onion", "garlic", "ginger", "carrot", "pepper", "herb", "cilantro", "parsley", "tomato"))][:4]
+            sample = ", ".join(chop_items) if chop_items else "all aromatics and spices"
+            return {
+                "reply": (
+                    f"**Prep-Ahead Tips for {title}:**\n"
+                    f"• Chop and portion {sample} up to 24 hours ahead in airtight containers.\n"
+                    "• Pre-measure dry spices into a small bowl so cooking flows smoothly once heat is on."
+                ),
+                "recipes": [],
+            }
+        if "gluten" in lower or "dairy" in lower or "vegetarian" in lower or "vegan" in lower:
+            flags = []
+            if any(w in ing_joined for w in ("flour", "pasta", "bread", "naan", "roti", "soy sauce", "noodles")):
+                flags.append("contains wheat/gluten sources")
+            if any(w in ing_joined for w in ("butter", "cream", "milk", "yogurt", "cheese", "ghee", "paneer", "khoya")):
+                flags.append("contains dairy")
+            if any(w in ing_joined for w in ("chicken", "beef", "mutton", "lamb", "pork", "shrimp", "fish", "bacon", "sausage")):
+                flags.append("contains meat/seafood")
+            summary = "; ".join(flags) if flags else "looks naturally free of wheat, dairy, and meat based on its listed ingredients"
+            return {
+                "reply": (
+                    f"**Dietary Check for {title}:**\n"
+                    f"• Based on the {len(ingredients)} ingredients, it **{summary}**.\n"
+                    "• Use the **AI Remix** buttons inside the recipe to generate a Vegetarian or Dairy-Free version!"
+                ),
+                "recipes": [],
+            }
+        if "store" in lower or "leftover" in lower:
+            return {
+                "reply": (
+                    f"**Storing Leftovers ({title}):**\n"
+                    "• Cool within 2 hours and refrigerate in a sealed container for 3–4 days.\n"
+                    "• Reheat gently over medium-low heat with a splash of water or broth so sauces stay glossy."
+                ),
+                "recipes": [],
+            }
+        if "serve" in lower or "pairing" in lower or "side" in lower:
+            return {
+                "reply": (
+                    f"**Serving Ideas for {title}:**\n"
+                    "• Pair rich or spiced dishes with warm flatbread/naan, steamed basmati rice, or a crisp cucumber-herb salad.\n"
+                    "• A squeeze of fresh lemon or cool yogurt raita balances bold flavors nicely."
+                ),
+                "recipes": [],
+            }
+
+        step_count = len(steps) if steps else "several"
+        cur = f" (currently on Step {ctx['current_step']})" if ctx.get("current_step") else ""
+        prior = f" Following up on your question" if hist else ""
+        return {
+            "reply": (
+                f"**Chef Notes for {title}{cur}:**{prior}\n"
+                f"• This dish has **{len(ingredients)} ingredients** and **{step_count} steps**.\n"
+                "• Prep aromatics before heating your pan, taste for salt/acidity right before serving, and ask me about any specific ingredient swap or step!"
+            ),
+            "recipes": [],
         }
 
     def _simplify_step(self, step_text: str, recipe_title: str = "", user_question: str = "") -> dict:
@@ -453,20 +554,46 @@ class AIChef:
         return {"reply": "\n".join(lines), "recipes": []}
 
     @staticmethod
-    def _call_gemini_assistant(message: str, context: dict, api_key: str) -> str:
-        """Optional Gemini text helper for nuanced cooking questions when GEMINI_API_KEY is set."""
+    def _call_gemini_assistant(
+        message: str,
+        context: dict,
+        api_key: str,
+        history: list[dict] | None = None,
+    ) -> str:
+        """Optional Gemini text helper with full active-recipe and multi-turn conversation context."""
         ctx_parts = []
         if context.get("recipe_title"):
-            ctx_parts.append(f"Recipe: {context['recipe_title']}")
+            ctx_parts.append(f"Active Recipe: {context['recipe_title']}")
+        if context.get("ingredients"):
+            ctx_parts.append("Ingredients: " + "; ".join(str(x) for x in context["ingredients"][:25]))
+        if context.get("steps"):
+            steps_preview = "; ".join(
+                f"Step {s.get('step_number', i+1)}: {s.get('text', '')}"
+                for i, s in enumerate(context["steps"][:12])
+                if isinstance(s, dict)
+            )
+            if steps_preview:
+                ctx_parts.append(f"Method: {steps_preview}")
+        if context.get("current_step"):
+            ctx_parts.append(f"User is currently on Step #{context['current_step']}")
         if context.get("step_number"):
             ctx_parts.append(f"Step #{context['step_number']}")
         if context.get("step_text"):
             ctx_parts.append(f"Step text: {context['step_text']}")
+        if context.get("dietary_prefs"):
+            ctx_parts.append(f"Dietary preferences: {context['dietary_prefs']}")
+
+        hist_lines = []
+        for h in (history or [])[-6:]:
+            role = "Cook" if h.get("role") == "user" else "SousChef AI"
+            hist_lines.append(f"{role}: {h.get('text', '')}")
+
         ctx_block = "\n".join(ctx_parts)
+        hist_block = ("\nRecent conversation:\n" + "\n".join(hist_lines)) if hist_lines else ""
         prompt = (
-            "You are SousChef AI, a warm, encouraging, beginner-friendly cooking assistant. "
+            "You are SousChef AI, a warm, encouraging, stove-side cooking assistant. "
             "Keep answers concise, practical, and easy to follow using bullet points or numbered steps.\n"
-            f"{ctx_block}\nUser request: {message}"
+            f"{ctx_block}{hist_block}\nUser request: {message}"
         ).strip()
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
@@ -806,4 +933,355 @@ class AIChef:
             "dishes": all_dishes,
             "custom_recipe": custom_dishes[0],
             "similar_recipes": similar,
+        }
+
+    # ---------------- Aisle Classification ----------------
+    @staticmethod
+    def classify_aisle(ingredient_text: str) -> str:
+        lower = (ingredient_text or "").lower()
+        if any(w in lower for w in ("chicken", "beef", "mutton", "lamb", "pork", "turkey", "shrimp", "salmon", "fish", "tuna", "bacon", "sausage", "keema", "qeema", "paya")):
+            return "Meat & Seafood"
+        if any(w in lower for w in ("milk", "yogurt", "cream", "butter", "cheese", "egg", "ghee", "paneer", "khoya", "ricotta", "mozzarella", "parmesan")):
+            return "Dairy & Eggs"
+        if any(w in lower for w in ("onion", "garlic", "ginger", "tomato", "potato", "spinach", "carrot", "pepper", "chili", "cilantro", "parsley", "mint", "lemon", "lime", "apple", "banana", "okra", "bhindi", "eggplant", "zucchini", "broccoli", "cauliflower", "cabbage", "mushroom", "lettuce", "avocado", "scallion", "peas")):
+            return "Produce"
+        if any(w in lower for w in ("rice", "pasta", "penne", "spaghetti", "bread", "naan", "roti", "flour", "atta", "besan", "oats", "tortilla", "bun", "wrapper", "noodle", "quinoa", "suji", "semolina")):
+            return "Grains & Bakery"
+        return "Pantry & Spices"
+
+    # ---------------- One-Click AI Recipe Remixer ----------------
+    def remix_recipe(self, recipe: dict, remix_type: str) -> dict:
+        aliases = {
+            "high_protein": "higher_protein",
+            "quick_25": "faster",
+        }
+        rtype = aliases.get((remix_type or "").strip().lower(), (remix_type or "").strip().lower())
+        labels = {
+            "vegetarian": "Vegetarian Remix",
+            "dairy_free": "Dairy-Free Remix",
+            "higher_protein": "Higher Protein Remix",
+            "faster": "Quick 25-Min Remix",
+            "spicier": "Spicier Remix",
+        }
+        if rtype not in labels:
+            raise ValueError(f"Unsupported remix_type: {remix_type}")
+
+        remixed = copy.deepcopy(recipe)
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if api_key:
+            gem = self._call_gemini_remix(remixed, rtype, labels[rtype], api_key)
+            if gem:
+                remixed["title"] = gem["title"]
+                remixed["description"] = gem["description"]
+                remixed["ingredients"] = gem["ingredients"]
+                remixed["steps"] = gem["steps"]
+                if rtype == "faster":
+                    remixed["cooking_time"] = min(25, int(remixed.get("cooking_time", 25)))
+                remixed["remix_label"] = labels[rtype]
+                remixed["remix_summary"] = gem["summary"]
+                remixed["is_remixed"] = True
+                self._attach_nutrition(remixed)
+                return remixed
+
+        ingredients = list(remixed.get("ingredients") or [])
+        steps = [dict(s) for s in (remixed.get("steps") or [])]
+        changes: list[str] = []
+
+        if rtype == "vegetarian":
+            swaps = [
+                (r"\b(boneless,?\s*skinless\s+)?chicken\s*(breast|breasts|thighs|thigh|quarters|pieces)?\b", "firm paneer or extra-firm tofu, cubed"),
+                (r"\b(ground\s+)?(beef|lamb|mutton|pork|turkey)\b", "cooked lentils and chopped cremini mushrooms"),
+                (r"\bbeef\s+(stew meat|shank|trotters|paya|roast)\b", "hearty chickpeas and portobello mushrooms"),
+                (r"\b(shrimp|prawns|salmon|cod|fish fillets?)\b", "extra-firm tofu, pressed and cubed"),
+                (r"\b(bacon|pancetta|sausage|ham)\b", "smoked paprika-roasted mushrooms"),
+                (r"\b(chicken|beef)\s+(broth|stock)\b", "vegetable broth"),
+            ]
+            new_ings = []
+            for line in ingredients:
+                updated = line
+                for pat, rep in swaps:
+                    if re.search(pat, updated, re.I):
+                        updated = re.sub(pat, rep, updated, flags=re.I)
+                        changes.append(f"Swapped animal protein in '{line}' to {rep}")
+                new_ings.append(updated)
+            ingredients = new_ings
+            for s in steps:
+                s["text"] = re.sub(r"\b(chicken|beef|mutton|lamb|pork|shrimp|fish|meat)\b", "paneer/tofu & vegetables", s.get("text", ""), flags=re.I)
+            dietary = set(remixed.get("dietary") or [])
+            dietary.add("Vegetarian")
+            remixed["dietary"] = sorted(dietary)
+            summary = f"Converted to vegetarian ({len(changes) or 1} plant-based swap{'s' if len(changes) != 1 else ''})."
+
+        elif rtype == "dairy_free":
+            swaps = [
+                (r"\b(unsalted |salted |melted )?(butter|ghee)\b", "extra-virgin olive oil"),
+                (r"\bheavy (whipping )?cream\b", "full-fat canned coconut milk"),
+                (r"\b(plain |greek )?yogurt\b", "unsweetened dairy-free coconut yogurt"),
+                (r"\bsour cream\b", "dairy-free sour cream or cashew cream"),
+                (r"\b(whole |skim |low-fat )?milk\b", "unsweetened oat milk"),
+                (r"\b(parmesan|cheddar|mozzarella|feta|paneer|ricotta|cheese)\b", "nutritional yeast or dairy-free cheese"),
+                (r"\bkhoya\s*(\(mawa\))?\b", "toasted almond flour + coconut cream"),
+            ]
+            new_ings = []
+            for line in ingredients:
+                updated = line
+                for pat, rep in swaps:
+                    if re.search(pat, updated, re.I):
+                        updated = re.sub(pat, rep, updated, flags=re.I)
+                        changes.append(rep)
+                new_ings.append(updated)
+            ingredients = new_ings
+            for s in steps:
+                s["text"] = re.sub(r"\b(butter|ghee)\b", "olive oil", s.get("text", ""), flags=re.I)
+                s["text"] = re.sub(r"\b(heavy cream|cream)\b", "coconut milk", s.get("text", ""), flags=re.I)
+                s["text"] = re.sub(r"\byogurt\b", "coconut yogurt", s.get("text", ""), flags=re.I)
+            dietary = set(remixed.get("dietary") or [])
+            dietary.add("Dairy Free")
+            remixed["dietary"] = sorted(dietary)
+            summary = f"Replaced dairy ingredients with olive oil, coconut milk, and plant-based swaps."
+
+        elif rtype == "higher_protein":
+            boosted = False
+            protein_words = ("chicken", "beef", "mutton", "lamb", "turkey", "shrimp", "salmon", "tofu", "paneer", "chickpeas", "lentils", "dal", "eggs")
+            new_ings = []
+            for line in ingredients:
+                if not boosted and any(w in line.lower() for w in protein_words):
+                    m_num = re.match(r"^(\d+(?:\.\d+)?)\s+(.*)$", line.strip())
+                    if m_num:
+                        scaled = round(float(m_num.group(1)) * 1.4, 1)
+                        qty_str = str(int(scaled)) if scaled.is_integer() else str(scaled)
+                        new_ings.append(f"{qty_str} {m_num.group(2)}")
+                    else:
+                        new_ings.append(f"{line} (extra 1/2 portion)")
+                    boosted = True
+                    changes.append("Increased primary protein by ~40%")
+                else:
+                    new_ings.append(line)
+            if not boosted:
+                new_ings.append("1 cup cooked chickpeas or 1/2 cup Greek yogurt (protein boost)")
+                changes.append("Added 1 cup chickpeas/Greek yogurt")
+            ingredients = new_ings
+            summary = f"Boosted protein content ({changes[0]})."
+
+        elif rtype == "faster":
+            remixed["cooking_time"] = min(25, max(12, int(round(remixed.get("cooking_time", 30) * 0.55))))
+            for s in steps:
+                dur = int(s.get("duration_seconds") or 0)
+                if dur > 420:
+                    s["duration_seconds"] = 300
+                txt = s.get("text", "")
+                txt = re.sub(r"\bmarinate[^.;]*[.;]?\s*", "toss briefly with spices; ", txt, flags=re.I)
+                txt = re.sub(r"\bsimmer (?:gently |covered )?until[^.;]*", "simmer briskly over medium-high heat for 5 minutes until tender", txt, flags=re.I)
+                s["text"] = txt.strip()
+            summary = f"Streamlined for weeknights (~{remixed['cooking_time']} min) using high-heat skillet/pressure shortcuts."
+
+        else:  # spicier
+            has_chili = any("chili" in i.lower() or "jalape" in i.lower() or "cayenne" in i.lower() for i in ingredients)
+            if has_chili:
+                ingredients.append("1 teaspoon crushed red pepper flakes (extra heat)")
+            else:
+                ingredients.append("2 fresh green chilies or jalapeños, thinly sliced")
+                ingredients.append("1/2 teaspoon cayenne or Kashmiri red chili powder")
+            if steps:
+                steps[-1]["text"] = steps[-1]["text"].rstrip(".") + ", finishing with the extra green chilies and crushed red pepper for bright heat."
+            summary = "Turned up the heat with fresh green chilies and crushed chili flakes."
+
+        remixed["title"] = f"{recipe.get('title', 'Dish')} ({labels[rtype]})"
+        remixed["ingredients"] = ingredients
+        remixed["steps"] = steps
+        remixed["remix_label"] = labels[rtype]
+        remixed["remix_summary"] = summary
+        remixed["is_remixed"] = True
+        self._attach_nutrition(remixed)
+        return remixed
+
+    @staticmethod
+    def _attach_nutrition(recipe_dict: dict) -> None:
+        cal = nutrition.calculate_recipe_calories(recipe_dict)
+        recipe_dict["nutrition_version"] = cal["nutrition_version"]
+        recipe_dict["total_calories"] = cal["total_calories"]
+        recipe_dict["per_serving_calories"] = cal["per_serving_calories"]
+        recipe_dict["servings_num"] = cal["servings"]
+        recipe_dict["total_protein_g"] = cal["total_protein_g"]
+        recipe_dict["total_carbs_g"] = cal["total_carbs_g"]
+        recipe_dict["total_fat_g"] = cal["total_fat_g"]
+        recipe_dict["per_serving_protein_g"] = cal["per_serving_protein_g"]
+        recipe_dict["per_serving_carbs_g"] = cal["per_serving_carbs_g"]
+        recipe_dict["per_serving_fat_g"] = cal["per_serving_fat_g"]
+        recipe_dict["ingredient_calories"] = cal["ingredient_calories"]
+
+    @staticmethod
+    def _call_gemini_remix(recipe: dict, rtype: str, label: str, api_key: str) -> dict | None:
+        prompt = (
+            f"Remix the following recipe into a '{label}' ({rtype}) version. "
+            "Return ONLY valid JSON with keys: title (string), description (string), "
+            "summary (1 short sentence), ingredients (array of strings with quantities), "
+            "steps (array of {step_number, text, duration_seconds}).\n"
+            f"Original Title: {recipe.get('title')}\n"
+            f"Original Ingredients: {json.dumps(recipe.get('ingredients', []))}\n"
+            f"Original Steps: {json.dumps(recipe.get('steps', []))}"
+        )
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+            resp = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=20)
+            if resp.status_code != 200:
+                return None
+            raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            if not m:
+                return None
+            parsed = json.loads(m.group(0))
+            if not parsed.get("ingredients") or not parsed.get("steps"):
+                return None
+            return parsed
+        except Exception:
+            return None
+
+    # ---------------- What's In My Fridge Matcher ----------------
+    def match_fridge_ingredients(self, pantry_items: list[str], limit: int = 24) -> list[dict]:
+        normalized = []
+        for raw in pantry_items:
+            t = str(raw).strip().lower()
+            if not t:
+                continue
+            stem = t[:-2] if t.endswith("es") and len(t) > 4 else (t[:-1] if t.endswith("s") and len(t) > 3 else t)
+            normalized.append((t, stem))
+
+        if not normalized:
+            return []
+
+        trivial_words = {"water", "kosher salt", "sea salt", "salt", "black pepper", "pepper", "ice"}
+        scored = []
+        for r in self.recipes:
+            ings = [i for i in (r.get("ingredients") or []) if i and i.strip()]
+            checked = [i for i in ings if i.strip().lower() not in trivial_words]
+            if not checked:
+                checked = ings
+            have_list = []
+            missing_list = []
+            for ing in checked:
+                low = ing.lower()
+                if any(tok in low or stem in low for tok, stem in normalized):
+                    have_list.append(ing)
+                else:
+                    missing_list.append(ing)
+
+            if not have_list:
+                continue
+            pct = round(100 * len(have_list) / max(1, len(checked)))
+            scored.append((pct, len(have_list), -len(missing_list), -r.get("cooking_time", 30), r, have_list, missing_list, len(checked)))
+
+        scored.sort(key=lambda x: (x[0], x[1], x[2], x[3]), reverse=True)
+        results = []
+        for pct, have_cnt, _, _, r, have_list, missing_list, total_cnt in scored[:limit]:
+            rec = dict(r)
+            rec["match_percent"] = pct
+            rec["have_count"] = have_cnt
+            rec["total_checked"] = total_cnt
+            rec["have_ingredients"] = have_list
+            rec["missing_ingredients"] = missing_list
+            results.append(rec)
+        return results
+
+    # ---------------- AI Weekly Meal Planner ----------------
+    def generate_meal_plan(
+        self,
+        days: int = 5,
+        target_calories: int = 2000,
+        cuisines: list[str] | None = None,
+        dietary: str = "All",
+    ) -> dict:
+        days = max(1, min(7, int(days or 5)))
+        target_calories = max(1000, min(4500, int(target_calories or 2000)))
+        preferred_cuisines = {c.strip() for c in (cuisines or []) if c and c.strip() and c != "All"}
+
+        pool = list(self.recipes)
+        if dietary and dietary != "All":
+            diet_filtered = [r for r in pool if dietary in (r.get("dietary") or [])]
+            if len(diet_filtered) >= 12:
+                pool = diet_filtered
+
+        if preferred_cuisines:
+            c_filtered = [r for r in pool if any(c in preferred_cuisines for c in (r.get("cuisines") or []))]
+            if len(c_filtered) >= 9:
+                pool = c_filtered
+
+        def _is_breakfast(r: dict) -> bool:
+            mt = {m.lower() for m in (r.get("meal_types") or [])}
+            title = r.get("title", "").lower()
+            cal = r.get("per_serving_calories", 400)
+            return "breakfast" in mt or "brunch" in mt or any(k in title for k in ("egg", "pancake", "toast", "oat", "paratha", "halwa", "chai", "frittata", "shakshuka")) or (150 <= cal <= 480)
+
+        breakfast_pool = [r for r in pool if _is_breakfast(r)] or pool
+        lunch_pool = [r for r in pool if 280 <= r.get("per_serving_calories", 500) <= 850] or pool
+        dinner_pool = [r for r in pool if 350 <= r.get("per_serving_calories", 600) <= 1050] or pool
+
+        used_ids: set[int] = set()
+        plan_days = []
+        all_ingredients: list[tuple[str, str]] = []
+
+        def _pick(candidates: list[dict], ideal_cal: float) -> dict:
+            unused = [r for r in candidates if r["id"] not in used_ids] or candidates
+            ranked = sorted(unused, key=lambda r: abs((r.get("per_serving_calories") or 450) - ideal_cal))
+            pick_from = ranked[: min(8, len(ranked))]
+            choice = pick_from[len(used_ids) % len(pick_from)]
+            used_ids.add(choice["id"])
+            return choice
+
+        for day_num in range(1, days + 1):
+            b = _pick(breakfast_pool, target_calories * 0.25)
+            l = _pick(lunch_pool, target_calories * 0.35)
+            d = _pick(dinner_pool, max(350, target_calories - (b.get("per_serving_calories", 450) + l.get("per_serving_calories", 650))))
+
+            meals = []
+            for slot_name, r in (("Breakfast", b), ("Lunch", l), ("Dinner", d)):
+                meals.append(
+                    {
+                        "slot": slot_name,
+                        "id": r["id"],
+                        "title": r["title"],
+                        "image_url": r.get("image_url", ""),
+                        "cuisines": r.get("cuisines", []),
+                        "cooking_time": r.get("cooking_time", 30),
+                        "per_serving_calories": r.get("per_serving_calories", 0),
+                        "per_serving_protein_g": r.get("per_serving_protein_g", 0),
+                        "per_serving_carbs_g": r.get("per_serving_carbs_g", 0),
+                        "per_serving_fat_g": r.get("per_serving_fat_g", 0),
+                    }
+                )
+                for ing in r.get("ingredients") or []:
+                    if ing and ing.strip():
+                        all_ingredients.append((ing.strip(), r["title"]))
+
+            plan_days.append(
+                {
+                    "day": day_num,
+                    "label": f"Day {day_num}",
+                    "meals": meals,
+                    "total_calories": sum(m["per_serving_calories"] for m in meals),
+                    "total_protein_g": round(sum(m["per_serving_protein_g"] for m in meals), 1),
+                    "total_carbs_g": round(sum(m["per_serving_carbs_g"] for m in meals), 1),
+                    "total_fat_g": round(sum(m["per_serving_fat_g"] for m in meals), 1),
+                }
+            )
+
+        # Aggregate shopping items with aisle grouping
+        seen_ing: set[str] = set()
+        shopping_items = []
+        for ing_text, r_title in all_ingredients:
+            key = ing_text.lower()
+            if key in seen_ing:
+                continue
+            seen_ing.add(key)
+            shopping_items.append(
+                {
+                    "item_text": ing_text,
+                    "aisle": self.classify_aisle(ing_text),
+                    "recipe_title": r_title,
+                }
+            )
+
+        return {
+            "days_list": plan_days,
+            "shopping_items": shopping_items,
         }

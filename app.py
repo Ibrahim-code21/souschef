@@ -1,34 +1,39 @@
 import json
 import random
-import threading
-import uuid
 from collections import Counter
-from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from ai_chef import AIChef
-from nutrition import calculate_recipe_calories
+from db import SousChefDB
+from nutrition import NUTRITION_VERSION, calculate_recipe_calories
 from recommender import RecipeRecommender
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_FILE = BASE_DIR / "data" / "recipes_clean.json"
-COMMENTS_FILE = BASE_DIR / "data" / "comments.json"
 IMAGES_DIR = BASE_DIR / "recipe_images"
-_comments_lock = threading.Lock()
 
 app = Flask(__name__)
+db = SousChefDB()
 
 with open(DATA_FILE, "r", encoding="utf-8") as f:
     RECIPES = json.load(f)
 
 for _r in RECIPES:
-    _cal = calculate_recipe_calories(_r)
-    _r["total_calories"] = _cal["total_calories"]
-    _r["per_serving_calories"] = _cal["per_serving_calories"]
-    _r["servings_num"] = _cal["servings"]
-    _r["ingredient_calories"] = _cal["ingredient_calories"]
+    if _r.get("nutrition_version") != NUTRITION_VERSION:
+        _cal = calculate_recipe_calories(_r)
+        _r["nutrition_version"] = _cal["nutrition_version"]
+        _r["total_calories"] = _cal["total_calories"]
+        _r["per_serving_calories"] = _cal["per_serving_calories"]
+        _r["servings_num"] = _cal["servings"]
+        _r["total_protein_g"] = _cal["total_protein_g"]
+        _r["total_carbs_g"] = _cal["total_carbs_g"]
+        _r["total_fat_g"] = _cal["total_fat_g"]
+        _r["per_serving_protein_g"] = _cal["per_serving_protein_g"]
+        _r["per_serving_carbs_g"] = _cal["per_serving_carbs_g"]
+        _r["per_serving_fat_g"] = _cal["per_serving_fat_g"]
+        _r["ingredient_calories"] = _cal["ingredient_calories"]
 
 RECIPE_BY_ID = {r["id"]: r for r in RECIPES}
 recommender = RecipeRecommender(RECIPES)
@@ -79,9 +84,23 @@ CATALOG_SUMMARY = [
         "total_calories": r.get("total_calories", 0),
         "per_serving_calories": r.get("per_serving_calories", 0),
         "servings_num": r.get("servings_num", 4),
+        "total_protein_g": r.get("total_protein_g", 0.0),
+        "total_carbs_g": r.get("total_carbs_g", 0.0),
+        "total_fat_g": r.get("total_fat_g", 0.0),
+        "per_serving_protein_g": r.get("per_serving_protein_g", 0.0),
+        "per_serving_carbs_g": r.get("per_serving_carbs_g", 0.0),
+        "per_serving_fat_g": r.get("per_serving_fat_g", 0.0),
     }
     for r in RECIPES
 ]
+
+
+def _get_request_user_id() -> str:
+    uid = request.headers.get("X-User-Id") or request.args.get("user_id")
+    if not uid and request.is_json:
+        body = request.get_json(silent=True) or {}
+        uid = body.get("user_id")
+    return (str(uid or "default").strip() or "default")[:64]
 
 
 @app.route("/")
@@ -124,6 +143,8 @@ def list_recipes():
     skill = (request.args.get("skill") or "").strip()
     dietary = (request.args.get("dietary") or "").strip()
     max_time = request.args.get("max_time", type=int)
+    max_calories = request.args.get("max_calories", type=int)
+    min_protein = request.args.get("min_protein", type=float)
     sort_by = (request.args.get("sort") or "popular").strip()
     page = max(1, request.args.get("page", default=1, type=int))
     limit = min(48, max(1, request.args.get("limit", default=18, type=int)))
@@ -148,8 +169,15 @@ def list_recipes():
     if max_time and max_time > 0:
         filtered = [r for r in filtered if r.get("cooking_time", 999) <= max_time]
 
+    if max_calories and max_calories > 0:
+        filtered = [r for r in filtered if r.get("per_serving_calories", 99999) <= max_calories]
+
+    if min_protein and min_protein > 0:
+        filtered = [r for r in filtered if r.get("per_serving_protein_g", 0.0) >= min_protein]
+
     if q:
         terms = [t for t in q.split() if t]
+
         def _matches_query(r):
             haystack = " ".join(
                 [
@@ -164,11 +192,16 @@ def list_recipes():
         filtered = [r for r in filtered if _matches_query(r)]
 
     if sort_by == "popular":
-        filtered = sorted(
-            filtered,
-            key=lambda r: (r.get("rating", 0) * min(r.get("rating_count", 0) + 1, 50)),
-            reverse=True,
-        )
+        reaction_counts = db.get_recipe_reaction_counts()
+        rating_stats = db.get_all_rating_stats()
+
+        def _pop_key(r):
+            rc = reaction_counts.get(r["id"], {})
+            rs = rating_stats.get(r["id"], {})
+            community_boost = (rc.get("likes", 0) - rc.get("dislikes", 0)) * 25 + rs.get("count", 0) * rs.get("average", 0) * 10
+            return r.get("rating", 0) * min(r.get("rating_count", 0) + 1, 50) + community_boost
+
+        filtered = sorted(filtered, key=_pop_key, reverse=True)
     elif sort_by == "quickest":
         filtered = sorted(filtered, key=lambda r: r.get("cooking_time", 999))
     elif sort_by == "easiest":
@@ -177,6 +210,20 @@ def list_recipes():
             filtered,
             key=lambda r: (order.get(r.get("skill_level"), 3), r.get("cooking_time", 999)),
         )
+    elif sort_by == "lowest_cal":
+        filtered = sorted(filtered, key=lambda r: r.get("per_serving_calories", 99999))
+    elif sort_by == "highest_protein":
+        filtered = sorted(filtered, key=lambda r: r.get("per_serving_protein_g", 0.0), reverse=True)
+    elif sort_by == "top_rated":
+        rating_stats = db.get_all_rating_stats()
+
+        def _rate_key(r):
+            rs = rating_stats.get(r["id"])
+            if rs and rs["count"] > 0:
+                return (rs["average"], rs["count"])
+            return (r.get("rating", 0), r.get("rating_count", 0))
+
+        filtered = sorted(filtered, key=_rate_key, reverse=True)
     elif sort_by == "random":
         filtered = list(filtered)
         random.shuffle(filtered)
@@ -202,7 +249,11 @@ def get_recipe(recipe_id):
     recipe = RECIPE_BY_ID.get(recipe_id)
     if not recipe:
         return jsonify({"error": "Recipe not found"}), 404
-    return jsonify(recipe)
+    uid = _get_request_user_id()
+    enriched = dict(recipe)
+    enriched["community_rating"] = db.get_recipe_rating_stats(recipe_id, uid)
+    enriched["personal_note"] = db.get_note(uid, recipe_id)
+    return jsonify(enriched)
 
 
 @app.route("/api/recommend", methods=["POST"])
@@ -213,63 +264,208 @@ def recommend_recipes():
     return jsonify(recommender.recommend(cooked_ids, limit=limit))
 
 
-def _load_comments():
-    if not COMMENTS_FILE.exists():
-        return {}
-    try:
-        with open(COMMENTS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _save_comments(data):
-    COMMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = COMMENTS_FILE.with_suffix(".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    tmp_path.replace(COMMENTS_FILE)
-
-
 @app.route("/api/recipes/<int:recipe_id>/comments", methods=["GET", "POST"])
 def recipe_comments(recipe_id):
     if recipe_id not in RECIPE_BY_ID:
         return jsonify({"error": "Recipe not found"}), 404
 
-    key = str(recipe_id)
     if request.method == "GET":
-        with _comments_lock:
-            all_comments = _load_comments()
-            comments = list(reversed(all_comments.get(key, [])))
-        return jsonify({"comments": comments})
+        return jsonify({"comments": db.get_comments(recipe_id)})
 
     body = request.get_json(silent=True) or {}
     text = (body.get("text") or "").strip()
     if not text:
         return jsonify({"error": "Comment text is required"}), 400
-    if len(text) > 500:
-        text = text[:500]
-
     author = (body.get("author") or "").strip() or "Home Cook"
-    if len(author) > 60:
-        author = author[:60]
 
-    comment = {
-        "id": uuid.uuid4().hex[:12],
-        "author": author,
-        "text": text,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+    comment = db.add_comment(recipe_id, author, text)
+    return jsonify({"comment": comment, "comments": db.get_comments(recipe_id)}), 201
 
-    with _comments_lock:
-        all_comments = _load_comments()
-        recipe_list = all_comments.setdefault(key, [])
-        recipe_list.append(comment)
-        _save_comments(all_comments)
-        comments = list(reversed(recipe_list))
 
-    return jsonify({"comment": comment, "comments": comments}), 201
+@app.route("/api/recipes/<int:recipe_id>/reaction", methods=["POST"])
+def recipe_reaction(recipe_id):
+    if recipe_id not in RECIPE_BY_ID:
+        return jsonify({"error": "Recipe not found"}), 404
+    body = request.get_json(silent=True) or {}
+    uid = _get_request_user_id()
+    reaction = body.get("reaction")
+    if reaction not in (None, "", "like", "not_interested"):
+        return jsonify({"error": "Invalid reaction"}), 400
+    saved_val = db.set_reaction(uid, recipe_id, reaction or None)
+    return jsonify({"recipe_id": recipe_id, "reaction": saved_val})
+
+
+@app.route("/api/recipes/<int:recipe_id>/rating", methods=["GET", "POST"])
+def recipe_rating(recipe_id):
+    if recipe_id not in RECIPE_BY_ID:
+        return jsonify({"error": "Recipe not found"}), 404
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        return jsonify(db.get_recipe_rating_stats(recipe_id, uid))
+    body = request.get_json(silent=True) or {}
+    try:
+        stars = int(body.get("stars"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Stars must be an integer between 1 and 5"}), 400
+    if stars < 1 or stars > 5:
+        return jsonify({"error": "Stars must be between 1 and 5"}), 400
+    stats = db.set_rating(uid, recipe_id, stars)
+    return jsonify(stats)
+
+
+@app.route("/api/recipes/<int:recipe_id>/note", methods=["GET", "PUT"])
+def recipe_note(recipe_id):
+    if recipe_id not in RECIPE_BY_ID:
+        return jsonify({"error": "Recipe not found"}), 404
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        return jsonify(db.get_note(uid, recipe_id))
+    body = request.get_json(silent=True) or {}
+    note_text = body.get("note_text") or ""
+    return jsonify(db.save_note(uid, recipe_id, note_text))
+
+
+@app.route("/api/recipes/<int:recipe_id>/remix", methods=["POST"])
+def remix_recipe_route(recipe_id):
+    recipe = RECIPE_BY_ID.get(recipe_id)
+    if not recipe:
+        return jsonify({"error": "Recipe not found"}), 404
+    body = request.get_json(silent=True) or {}
+    remix_type = (body.get("remix_type") or "").strip().lower()
+    try:
+        remixed = ai_chef.remix_recipe(recipe, remix_type)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(remixed)
+
+
+@app.route("/api/fridge-match", methods=["POST"])
+def fridge_match():
+    body = request.get_json(silent=True) or {}
+    ingredients = body.get("ingredients") or []
+    if not isinstance(ingredients, list) or not [x for x in ingredients if str(x).strip()]:
+        return jsonify({"error": "Please provide at least one ingredient"}), 400
+    limit = min(48, max(1, int(body.get("limit") or 24)))
+    matches = ai_chef.match_fridge_ingredients(ingredients, limit=limit)
+    return jsonify({"total": len(matches), "recipes": matches})
+
+
+@app.route("/api/meal-plan", methods=["GET", "POST"])
+def meal_plan_route():
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        latest = db.get_latest_meal_plan(uid)
+        return jsonify({"plan": latest})
+    body = request.get_json(silent=True) or {}
+    days = int(body.get("days") or 5)
+    target_calories = int(body.get("target_calories") or 2000)
+    dietary = (body.get("dietary") or "All").strip()
+    cuisines = body.get("cuisines") or []
+    name = (body.get("name") or f"{days}-Day Plan ({target_calories} kcal)").strip()[:80]
+    plan_data = ai_chef.generate_meal_plan(
+        days=days,
+        target_calories=target_calories,
+        cuisines=cuisines,
+        dietary=dietary,
+    )
+    saved = db.save_meal_plan(uid, name, days, target_calories, dietary, plan_data)
+    return jsonify({"plan": saved}), 201
+
+
+@app.route("/api/collections", methods=["GET", "POST", "DELETE"])
+def collections_route():
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        return jsonify({"collections": db.get_collections(uid)})
+    if request.method == "DELETE":
+        col_id = (request.args.get("id") or "").strip()
+        if not col_id:
+            return jsonify({"error": "Collection id required"}), 400
+        db.delete_collection(uid, col_id)
+        return jsonify({"collections": db.get_collections(uid)})
+    body = request.get_json(silent=True) or {}
+    try:
+        col = db.create_collection(uid, body.get("name") or "")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"collection": col, "collections": db.get_collections(uid)}), 201
+
+
+@app.route("/api/saved", methods=["GET", "POST", "PATCH", "DELETE"])
+def saved_route():
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        return jsonify({"items": db.get_saved_items(uid)})
+    if request.method == "DELETE":
+        key = (request.args.get("key") or "").strip()
+        if key:
+            db.remove_saved_item(uid, key)
+        else:
+            db.clear_saved_items(uid)
+        return jsonify({"items": db.get_saved_items(uid)})
+    body = request.get_json(silent=True) or {}
+    if request.method == "PATCH":
+        key = (body.get("recipe_key") or "").strip()
+        col_id = body.get("collection_id")
+        if not key:
+            return jsonify({"error": "recipe_key required"}), 400
+        db.move_saved_item(uid, key, col_id)
+        return jsonify({"items": db.get_saved_items(uid)})
+
+    dish = body.get("dish")
+    key = (body.get("recipe_key") or "").strip()
+    if not isinstance(dish, dict) or not key:
+        return jsonify({"error": "dish and recipe_key required"}), 400
+    recipe_id = dish.get("id") if isinstance(dish.get("id"), int) else None
+    col_id = body.get("collection_id")
+    db.upsert_saved_item(uid, key, recipe_id, col_id, dish)
+    return jsonify({"items": db.get_saved_items(uid)}), 201
+
+
+@app.route("/api/shopping-list", methods=["GET", "POST", "PATCH", "DELETE"])
+def shopping_list_route():
+    uid = _get_request_user_id()
+    if request.method == "GET":
+        return jsonify({"items": db.get_shopping_list(uid)})
+    if request.method == "DELETE":
+        item_id = (request.args.get("id") or "").strip()
+        if item_id:
+            db.delete_shopping_item(uid, item_id)
+        else:
+            checked_only = (request.args.get("checked") or "").strip().lower() in ("1", "true", "yes")
+            db.clear_shopping_list(uid, checked_only=checked_only)
+        return jsonify({"items": db.get_shopping_list(uid)})
+    body = request.get_json(silent=True) or {}
+    if request.method == "PATCH":
+        item_id = (body.get("id") or "").strip()
+        checked = bool(body.get("checked"))
+        if not item_id:
+            return jsonify({"error": "id required"}), 400
+        db.toggle_shopping_item(uid, item_id, checked)
+        return jsonify({"items": db.get_shopping_list(uid)})
+
+    raw_items = body.get("items") or []
+    normalized = []
+    for entry in raw_items:
+        if isinstance(entry, str) and entry.strip():
+            normalized.append(
+                {
+                    "item_text": entry.strip(),
+                    "aisle": ai_chef.classify_aisle(entry),
+                    "recipe_title": str(body.get("recipe_title") or ""),
+                }
+            )
+        elif isinstance(entry, dict) and (entry.get("item_text") or "").strip():
+            txt = entry["item_text"].strip()
+            normalized.append(
+                {
+                    "item_text": txt,
+                    "aisle": entry.get("aisle") or ai_chef.classify_aisle(txt),
+                    "recipe_title": str(entry.get("recipe_title") or body.get("recipe_title") or ""),
+                }
+            )
+    items = db.add_shopping_items(uid, normalized)
+    return jsonify({"items": items}), 201
 
 
 @app.route("/api/ai-chef", methods=["POST"])
@@ -278,7 +474,8 @@ def ask_ai_chef():
     message = body.get("message") or ""
     mode = body.get("mode") or "auto"
     context = body.get("context") or None
-    return jsonify(ai_chef.respond(message, mode=mode, context=context))
+    history = body.get("history") or None
+    return jsonify(ai_chef.respond(message, mode=mode, context=context, history=history))
 
 
 @app.route("/api/ai-chef/analyze-media", methods=["POST"])

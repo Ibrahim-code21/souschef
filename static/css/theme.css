@@ -1,0 +1,174 @@
+/* ==========================================================================
+   SousChef — "Hearth" Design Tokens & Themes
+   Single source of truth for all colors, surfaces, borders, shadows, and radii.
+   Dark theme is the default; light theme activates via [data-theme="light"].
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  /* Hearth Core Palette (Dark Default) */
+  --bg-canvas: #1A1613;
+  --bg-chrome: #211C18;
+  --bg-surface: #29231E;
+  --bg-raised: #342C26;
+  --border-subtle: #3B332C;
+  --border-strong: #52463C;
+
+  --text-primary: #EFE7DE;
+  --text-secondary: #B3A699;
+  --text-muted: #A5988B; /* WCAG AA >= 4.5:1 even on --bg-raised (#342C26) */
+
+  --accent: #C8472A;
+  --accent-hover: #D9553A;
+  --accent-pressed: #B03C22;
+  --accent-text: #F08A63;
+  --on-accent: #FFFFFF;
+  --accent-tint: rgba(240, 138, 99, 0.14);
+
+  --highlight: #E9B04A;
+  --highlight-text: #E9B04A;
+  --highlight-tint: rgba(233, 176, 74, 0.14);
+  --highlight-border: rgba(233, 176, 74, 0.40);
+  --on-highlight: #1A1613;
+
+  --success: #8DB872;
+  --success-btn: #2B6E44;
+  --success-tint: rgba(141, 184, 114, 0.16);
+  --danger: #E5736B;
+  --danger-tint: rgba(229, 115, 107, 0.16);
+
+  --focus-ring: #E9B04A;
+  --scrim: rgba(20, 16, 13, 0.72);
+  --scrim-border: rgba(239, 231, 222, 0.28);
+  --overlay-text: #EFE7DE;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 22px 58px rgba(0, 0, 0, 0.65);
+
+  --nav-bg: rgba(33, 28, 24, 0.92);
+  --nav-bg-solid: #211C18;
+
+  /* Semantic Aliases (keep existing component CSS working uniformly) */
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-alt: var(--bg-raised);
+  --text: var(--text-primary);
+  --border: var(--border-subtle);
+  --primary: var(--accent-text);
+  --primary-btn: var(--accent);
+  --primary-btn-hover: var(--accent-hover);
+  --primary-soft: var(--accent-tint);
+  --green: var(--success);
+  --green-btn: var(--success-btn);
+  --green-soft: var(--success-tint);
+  --amber: var(--highlight-text);
+  --amber-soft: var(--highlight-tint);
+
+  /* Shared Non-Color Design Tokens */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-serif: Georgia, "Times New Roman", serif;
+  --font-dyslexia: "OpenDyslexic", "Atkinson Hyperlegible", "Segoe UI", Arial, sans-serif;
+
+  /* Motion Tokens */
+  --motion-instant: 120ms;
+  --motion-control: 150ms;
+  --motion-local: 200ms;
+  --motion-feature: 300ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+[data-theme="light"] {
+  /* Hearth Light Theme */
+  --bg-canvas: #FAF5EE;
+  --bg-chrome: #F3EBE0;
+  --bg-surface: #FFFCF8;
+  --bg-raised: #F7EFE4;
+  --border-subtle: #E6DACB;
+  --border-strong: #CDBBA6;
+
+  --text-primary: #2A211B;
+  --text-secondary: #6B5C4F;
+  --text-muted: #706154; /* WCAG AA >= 5.0:1 on --bg-chrome, --bg-surface, --bg-raised */
+
+  --accent: #C8472A;
+  --accent-hover: #B03C22;
+  --accent-pressed: #983219;
+  --accent-text: #B03A20;
+  --on-accent: #FFFFFF;
+  --accent-tint: rgba(200, 71, 42, 0.10);
+
+  --highlight: #E9B04A;
+  --highlight-text: #8A5A00; /* WCAG AA >= 5.0:1 on light surfaces */
+  --highlight-tint: rgba(233, 176, 74, 0.22);
+  --highlight-border: rgba(138, 90, 0, 0.36);
+  --on-highlight: #2A211B;
+
+  --success: #4F7A3A;
+  --success-btn: #3B6627;
+  --success-tint: rgba(79, 122, 58, 0.12);
+  --danger: #B83A32;
+  --danger-tint: rgba(184, 58, 50, 0.12);
+
+  --focus-ring: #8A5A00;
+  --scrim: rgba(42, 33, 27, 0.58);
+  --scrim-border: rgba(255, 252, 248, 0.42);
+  --overlay-text: #FFFCF8;
+  --shadow-card: 0 6px 20px rgba(80, 50, 20, 0.12);
+  --shadow-sm: 0 2px 8px rgba(42, 33, 27, 0.08);
+  --shadow-md: 0 10px 26px rgba(42, 33, 27, 0.12);
+  --shadow-lg: 0 20px 52px rgba(42, 33, 27, 0.20);
+
+  --nav-bg: rgba(243, 235, 224, 0.92);
+  --nav-bg-solid: #F3EBE0;
+}
+
+/* High Contrast Overrides (Accessibility) */
+html[data-high-contrast="true"],
+html[data-high-contrast="true"][data-theme="dark"] {
+  --bg-canvas: #0D0B0A;
+  --bg-chrome: #14110F;
+  --bg-surface: #1A1614;
+  --bg-raised: #26211D;
+  --border-subtle: #8C7F73;
+  --border-strong: #B5A799;
+  --text-primary: #FFFFFF;
+  --text-secondary: #EFE7DE;
+  --text-muted: #DED4C8;
+  --accent: #C8472A;
+  --accent-text: #FF9E7A;
+  --focus-ring: #FFD447;
+}
+
+html[data-high-contrast="true"][data-theme="light"] {
+  --bg-canvas: #FFFFFF;
+  --bg-chrome: #F6EFE5;
+  --bg-surface: #FFFFFF;
+  --bg-raised: #EDE3D4;
+  --border-subtle: #3B332C;
+  --border-strong: #1A1613;
+  --text-primary: #120E0B;
+  --text-secondary: #2A211B;
+  --text-muted: #3A2F27;
+  --accent: #9E3018;
+  --accent-hover: #7D2310;
+  --accent-text: #8F2812;
+  --highlight-text: #6B4400;
+  --focus-ring: #6B4400;
+}
